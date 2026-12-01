@@ -1,0 +1,30 @@
+# Entorno local de desarrollo: PostgreSQL 16 + Mailpit (correo de prueba).
+# Uso: docker compose up -d
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: barbaro-postgres
+    environment:
+      POSTGRES_DB: barbaro
+      POSTGRES_USER: barbaro
+      POSTGRES_PASSWORD: barbaro
+      TZ: UTC
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - barbaro-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U barbaro -d barbaro"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  mailpit:
+    image: axllent/mailpit:latest
+    container_name: barbaro-mailpit
+    ports:
+      - "1025:1025"   # SMTP
+      - "8025:8025"   # Bandeja web: http://localhost:8025
+
+volumes:
+  barbaro-pgdata:

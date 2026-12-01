@@ -7,7 +7,7 @@ databases:
     databaseName: barbaro
     user: barbaro
     region: oregon            # Ajustar a la región elegida (debe coincidir con el servicio)
-    plan: basic-256mb         # Verificar nombre y costo del plan vigente en render.com/pricing
+    plan: free                # Gratuito: Render lo elimina tras su periodo de prueba (ver docs/DESPLIEGUE_RENDER.md)
     postgresMajorVersion: "16"
     ipAllowList: []           # Sin acceso externo; sólo red privada de Render
 
@@ -16,7 +16,7 @@ services:
     name: barbaroapi
     runtime: docker
     region: oregon
-    plan: starter             # Verificar plan vigente
+    plan: free                # Gratuito: se suspende tras inactividad (primer acceso lento)
     dockerfilePath: ./Dockerfile
     healthCheckPath: /actuator/health
     autoDeploy: true
@@ -44,7 +44,7 @@ services:
           name: barbarodb
           property: password
       - key: DB_POOL_SIZE
-        value: "5"
+        value: "4"
       - key: JWT_SECRET
         generateValue: true
       - key: JWT_ACCESS_EXPIRATION
