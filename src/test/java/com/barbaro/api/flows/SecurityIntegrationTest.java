@@ -32,6 +32,13 @@ class SecurityIntegrationTest extends IntegrationTest {
     }
 
     @Test
+    void quickAccessIsDisabledByDefault() throws Exception {
+        mvc.perform(get("/api/v1/auth/quick-access")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.enabled").value(false));
+        mvc.perform(post("/api/v1/auth/quick-access")).andExpect(status().isNotFound());
+    }
+
+    @Test
     void unauthenticatedRequestsAreRejected() throws Exception {
         mvc.perform(get("/api/v1/products")).andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("UNAUTHENTICATED"));

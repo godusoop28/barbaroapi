@@ -23,4 +23,6 @@ Notas:
 
 Si se definen en Vercel las variables **privadas** `QUICK_ACCESS_EMAIL` y `QUICK_ACCESS_PASSWORD` (credenciales de un usuario existente en la API), la pantalla `/login` muestra sólo el botón **Entrar al sistema** y el servidor de Next inicia sesión con ese usuario. Las credenciales nunca llegan al navegador y la API sigue validando permisos.
 
+Alternativa sin contraseñas: en Render (`barbaroapi`) definir `QUICK_ACCESS_ENABLED=true`. La API inicia sesión directamente con `QUICK_ACCESS_EMAIL` (por defecto, `BOOTSTRAP_ADMIN_EMAIL`) y `/login` muestra el botón **Entrar como administrador**. Para desactivarlo: `QUICK_ACCESS_ENABLED=false`.
+
 ⚠️ Mientras esté activo, **cualquiera con la URL entra** con los permisos de ese usuario. Úsalo sólo para revisión/demostración y elimina ambas variables (y redespliega) antes de cargar información real.

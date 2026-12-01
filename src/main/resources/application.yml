@@ -110,3 +110,7 @@ app:
     enabled: false
   imports:
     max-rows: 5000
+  # ACCESO DIRECTO TEMPORAL: con QUICK_ACCESS_ENABLED=true cualquiera con la URL entra como este usuario.
+  quick-access:
+    enabled: ${QUICK_ACCESS_ENABLED:false}
+    email: ${QUICK_ACCESS_EMAIL:${BOOTSTRAP_ADMIN_EMAIL:}}

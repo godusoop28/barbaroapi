@@ -18,7 +18,8 @@ public record AppProperties(
         Cloudinary cloudinary,
         Bootstrap bootstrap,
         Demo demo,
-        Imports imports
+        Imports imports,
+        QuickAccess quickAccess
 ) {
     public record Jwt(String secret, String issuer, Duration accessExpiration, Duration refreshExpiration) {}
 
@@ -39,6 +40,13 @@ public record AppProperties(
     public record Demo(boolean enabled) {}
 
     public record Imports(int maxRows) {}
+
+    /** Acceso directo temporal sin contraseña (sólo revisión/demostración). */
+    public record QuickAccess(boolean enabled, String email) {
+        public boolean active() {
+            return enabled && notBlank(email);
+        }
+    }
 
     public List<String> allowedOriginList() {
         if (allowedOrigins == null || allowedOrigins.isBlank()) return List.of();

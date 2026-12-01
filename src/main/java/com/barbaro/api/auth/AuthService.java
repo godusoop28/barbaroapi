@@ -103,6 +103,31 @@ public class AuthService {
         return issueTokens(user, UUID.randomUUID());
     }
 
+    public boolean quickAccessEnabled() {
+        return props.quickAccess() != null && props.quickAccess().active();
+    }
+
+    /** Acceso directo temporal: inicia sesión como el usuario configurado sin pedir contraseña. */
+    @Transactional
+    public TokenResponse quickAccess() {
+        if (!quickAccessEnabled()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND", "El acceso directo no está habilitado.");
+        }
+        User user = users.findByEmailIgnoreCase(props.quickAccess().email().trim())
+                .flatMap(u -> users.findWithPermissions(u.getId()))
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND",
+                        "El usuario del acceso directo no existe."));
+        if (!user.isActive()) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "ACCOUNT_DISABLED", "El usuario del acceso directo está desactivado.");
+        }
+        user.setFailedAttempts(0);
+        user.setLockedUntil(null);
+        user.setLastLoginAt(clock.instant());
+        users.save(user);
+        audit.recordAuth("LOGIN_QUICK_ACCESS", user.getId(), user.getEmail(), "Inicio de sesión por acceso directo");
+        return issueTokens(user, UUID.randomUUID());
+    }
+
     @Transactional(noRollbackFor = ApiException.class)
     public TokenResponse refresh(String rawToken) {
         Instant now = clock.instant();

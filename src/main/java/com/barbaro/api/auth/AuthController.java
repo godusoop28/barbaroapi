@@ -24,6 +24,18 @@ public class AuthController {
         return service.login(req);
     }
 
+    @GetMapping("/quick-access")
+    @Operation(summary = "Indica si el acceso directo temporal está habilitado")
+    public java.util.Map<String, Boolean> quickAccessStatus() {
+        return java.util.Map.of("enabled", service.quickAccessEnabled());
+    }
+
+    @PostMapping("/quick-access")
+    @Operation(summary = "Acceso directo temporal sin contraseña (sólo si QUICK_ACCESS_ENABLED=true)")
+    public TokenResponse quickAccess() {
+        return service.quickAccess();
+    }
+
     @PostMapping("/refresh")
     @Operation(summary = "Renovar la sesión (rota el token de renovación)")
     public TokenResponse refresh(@Valid @RequestBody RefreshRequest req) {
