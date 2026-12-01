@@ -1,0 +1,23 @@
+# Perfil de desarrollo local. NUNCA usar en producción.
+spring:
+  datasource:
+    url: ${JDBC_DATABASE_URL:jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:barbaro}}
+
+app:
+  jwt:
+    # Secreto sólo para desarrollo (>= 32 bytes). En producción JWT_SECRET es obligatorio.
+    secret: ${JWT_SECRET:dev-only-secret-change-me-0123456789abcdef0123456789}
+  mail:
+    # En desarrollo el enlace de recuperación se escribe en el log (y se envía a Mailpit si MAIL_ENABLED=true)
+    log-links: true
+  demo:
+    enabled: ${DEMO_DATA:true}
+
+springdoc:
+  swagger-ui:
+    enabled: true
+
+logging:
+  level:
+    com.barbaro: DEBUG
+    org.hibernate.SQL: WARN

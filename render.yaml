@@ -1,0 +1,89 @@
+# Blueprint de Render para la API de BÁRBARO.
+# No crea infraestructura por sí mismo: se aplica desde el panel de Render (New > Blueprint)
+# cuando BÁRBARO autorice la contratación. Revisa planes y precios vigentes antes de aplicarlo.
+# API y base de datos en la MISMA región para usar la conexión interna.
+databases:
+  - name: barbarodb
+    databaseName: barbaro
+    user: barbaro
+    region: oregon            # Ajustar a la región elegida (debe coincidir con el servicio)
+    plan: basic-256mb         # Verificar nombre y costo del plan vigente en render.com/pricing
+    postgresMajorVersion: "16"
+    ipAllowList: []           # Sin acceso externo; sólo red privada de Render
+
+services:
+  - type: web
+    name: barbaroapi
+    runtime: docker
+    region: oregon
+    plan: starter             # Verificar plan vigente
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /actuator/health
+    autoDeploy: true
+    envVars:
+      - key: SPRING_PROFILES_ACTIVE
+        value: prod
+      - key: DB_HOST
+        fromDatabase:
+          name: barbarodb
+          property: host
+      - key: DB_PORT
+        fromDatabase:
+          name: barbarodb
+          property: port
+      - key: DB_NAME
+        fromDatabase:
+          name: barbarodb
+          property: database
+      - key: DB_USERNAME
+        fromDatabase:
+          name: barbarodb
+          property: user
+      - key: DB_PASSWORD
+        fromDatabase:
+          name: barbarodb
+          property: password
+      - key: DB_POOL_SIZE
+        value: "5"
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_ACCESS_EXPIRATION
+        value: PT15M
+      - key: JWT_REFRESH_EXPIRATION
+        value: P7D
+      - key: APP_TIMEZONE
+        value: America/Mexico_City
+      - key: STORAGE_PROVIDER
+        value: cloudinary
+      # ---- Configurar manualmente en el panel (secretos externos) ----
+      - key: FRONTEND_URL
+        sync: false
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      - key: MAIL_ENABLED
+        value: "true"
+      - key: MAIL_HOST
+        sync: false
+      - key: MAIL_PORT
+        sync: false
+      - key: MAIL_USERNAME
+        sync: false
+      - key: MAIL_PASSWORD
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: MAIL_SMTP_AUTH
+        value: "true"
+      - key: MAIL_STARTTLS
+        value: "true"
+      # Sólo para la PRIMERA puesta en marcha; eliminar después de crear al administrador.
+      - key: BOOTSTRAP_ADMIN_EMAIL
+        sync: false
+      - key: BOOTSTRAP_ADMIN_PASSWORD
+        sync: false

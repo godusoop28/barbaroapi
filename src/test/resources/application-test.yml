@@ -1,0 +1,18 @@
+spring:
+  flyway:
+    clean-disabled: false
+app:
+  jwt:
+    secret: test-only-secret-0123456789abcdef0123456789abcdef
+  demo:
+    enabled: false
+  mail:
+    log-links: false
+    enabled: false
+  storage:
+    provider: local
+    local-path: ./target/test-uploads
+  allowed-origins: http://localhost:3000
+logging:
+  level:
+    root: WARN
