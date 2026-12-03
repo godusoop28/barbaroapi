@@ -46,3 +46,14 @@
 - Probado: 3 pruebas de integración (simulación, carga real + segunda ejecución, catálogo completo) y carga real sobre la
   base local de desarrollo. **No se ha ejecutado en Render ni se han subido imágenes a Cloudinary.**
 - Instrucciones: `docs/CARGA_CATALOGO.md`. Pendientes: `PENDIENTES_CATALOGO_BARBARO.md`.
+
+### Carga en Render — primera tanda (3 dic 2026)
+
+- Autorizada por Barbaro. Respaldo previo con `pg_dump` (fuera del repositorio).
+- Simulación y carga real ejecutadas sobre Render PostgreSQL **sin fotografías** (por indicación de Barbaro):
+  98 productos, 93 materiales (precio pendiente), 106 referencias de precio (1 pendiente de confirmación),
+  62 materiales mencionados, 98 fichas de origen; correo comercial hola@barbarointeriorismo.com; condición «Cuidados»
+  agregada y «Condiciones de entrega» provisional reemplazada. Se conservaron las condiciones ya redactadas en producción.
+- Verificado en la base: 0 costos/precios fijos, 0 composiciones inventadas, 0 cotizaciones/pedidos/clientes creados.
+- Corrección: la búsqueda de condiciones reconoce títulos equivalentes («Fabricación y tiempo de entrega») para no duplicarlas.
+- Pendiente: subir fotografías (Cloudinary) y la siguiente tanda.

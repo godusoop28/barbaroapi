@@ -48,8 +48,13 @@ def main():
 
     w("## Estado de la carga")
     w("")
-    w("- **Render PostgreSQL:** NO se ha cargado. La carga real requiere autorización explícita de Barbaro (ver `docs/CARGA_CATALOGO.md`).")
-    w("- **Cloudinary:** NO se ha subido ninguna imagen. Las fotografías existen sólo localmente en `data/catalog/images/` hasta ejecutar la carga con `upload-images`.")
+    w("- **Render PostgreSQL:** primera tanda CARGADA el 3 de diciembre de 2026, con autorización de Barbaro y respaldo previo (`pg_dump`): "
+      "98 productos, 93 materiales, 106 referencias de precio, 62 materiales mencionados y 1 condición comercial nueva («Cuidados»). "
+      "La siguiente tanda (138 presentaciones) NO se ha cargado.")
+    w("- **Fotografías:** por indicación de Barbaro, la carga se hizo SIN fotografías. No se ha subido ninguna imagen a Cloudinary; "
+      "las fotografías existen sólo localmente en `data/catalog/images/`.")
+    w("- **Condiciones comerciales:** «Anticipo y liquidación», «Garantía» y «Fabricación y tiempo de entrega» ya tenían texto en producción y se conservaron; "
+      "«Condiciones de entrega» (marcador provisional) se reemplazó por el texto del catálogo.")
     w("- **Todos los productos** quedan *pendientes de configuración de costos*: el catálogo no contiene costos, consumos, márgenes ni proveedores.")
     w("")
 

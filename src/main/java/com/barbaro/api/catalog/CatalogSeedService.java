@@ -352,7 +352,9 @@ public class CatalogSeedService {
 
         int order = 1;
         for (String[] t : CATALOG_TERMS) {
-            List<Map<String, Object>> found = jdbc.queryForList("select id, body from commercial_terms where lower(title) = lower(?) order by id", t[0]);
+            // Coincidencia exacta primero; después títulos que contienen el nombre (ej. «Fabricación y tiempo de entrega»)
+            List<Map<String, Object>> found = jdbc.queryForList("select id, body from commercial_terms where lower(title) = lower(?) "
+                    + "or lower(title) like '%' || lower(?) || '%' order by (lower(title) = lower(?)) desc, id", t[0], t[0], t[0]);
             if (found.isEmpty()) {
                 jdbc.update("insert into commercial_terms (title, body, sort_order, active) values (?, ?, ?, true)", t[0], t[1], order);
                 rep.inc("commercial_terms", "created");
