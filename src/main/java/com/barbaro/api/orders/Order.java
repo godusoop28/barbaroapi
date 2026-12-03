@@ -68,6 +68,28 @@ public class Order extends TimestampedEntity {
     private Instant cancelledAt;
     @Column(name = "cancel_reason")
     private String cancelReason;
+    @Column(name = "products_subtotal", nullable = false)
+    private BigDecimal productsSubtotal = BigDecimal.ZERO;
+    @Column(name = "discount_amount", nullable = false)
+    private BigDecimal discountAmount = BigDecimal.ZERO;
+    @Column(name = "freight_amount", nullable = false)
+    private BigDecimal freightAmount = BigDecimal.ZERO;
+    @Column(name = "packaging_amount", nullable = false)
+    private BigDecimal packagingAmount = BigDecimal.ZERO;
+    @Column(name = "tax_base", nullable = false)
+    private BigDecimal taxBase = BigDecimal.ZERO;
+    @Column(name = "apply_tax", nullable = false)
+    private boolean applyTax = true;
+    @Column(name = "tax_rate", nullable = false)
+    private BigDecimal taxRate = BigDecimal.ZERO;
+    @Column(name = "advance_percent", nullable = false)
+    private BigDecimal advancePercent = BigDecimal.ZERO;
+    @Column(name = "terms_snapshot")
+    private String termsSnapshot;
+    @Column(name = "quotation_notes")
+    private String quotationNotes;
+    @Column(name = "pdf_options")
+    private String pdfOptions;
     @Column(name = "created_by")
     private Long createdBy;
 }

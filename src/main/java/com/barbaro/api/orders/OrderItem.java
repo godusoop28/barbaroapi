@@ -43,4 +43,14 @@ public class OrderItem {
     private BigDecimal netAmount;
     @Column(name = "unit_cost")
     private BigDecimal unitCost;
+    @Column(name = "category_name")
+    private String categoryName;
+    @Column(name = "image_file_id")
+    private Long imageFileId;
+    @Column(name = "gross_amount")
+    private BigDecimal grossAmount;
+    @Column(name = "discount_amount", nullable = false)
+    private BigDecimal discountAmount = BigDecimal.ZERO;
+    @jakarta.persistence.Embedded
+    private com.barbaro.api.documents.LineSnapshot snapshot = new com.barbaro.api.documents.LineSnapshot();
 }

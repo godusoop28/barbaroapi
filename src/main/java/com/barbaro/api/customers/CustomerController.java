@@ -38,7 +38,7 @@ public class CustomerController {
 
     @GetMapping
     @PreAuthorize("hasAnyAuthority('CUSTOMERS_MANAGE','QUOTATIONS_VIEW')")
-    @Operation(summary = "Buscar por nombre, teléfono, correo o folio relacionado")
+    @Operation(summary = "Buscar por nombre, WhatsApp, correo o folio relacionado")
     public PageResponse<CustomerDto> list(@RequestParam(required = false) String q, @RequestParam(required = false) Boolean active,
                                           @RequestParam(required = false) Integer page, @RequestParam(required = false) Integer size,
                                           @RequestParam(required = false) String sort) {
@@ -49,9 +49,9 @@ public class CustomerController {
     @PreAuthorize("hasAuthority('CUSTOMERS_MANAGE')")
     @Operation(summary = "Detectar posibles clientes duplicados antes de guardar")
     public List<DuplicateWarning> duplicates(@RequestParam(required = false) Long excludeId, @RequestParam(required = false) String firstName,
-                                             @RequestParam(required = false) String lastName, @RequestParam(required = false) String phone,
+                                             @RequestParam(required = false) String lastName, @RequestParam(required = false) String whatsapp,
                                              @RequestParam(required = false) String email) {
-        return service.duplicates(excludeId, firstName, lastName, phone, email);
+        return service.duplicates(excludeId, firstName, lastName, whatsapp, email);
     }
 
     @PostMapping
@@ -59,6 +59,14 @@ public class CustomerController {
     @PreAuthorize("hasAuthority('CUSTOMERS_MANAGE')")
     public CustomerDto create(@Valid @RequestBody CustomerRequest req) {
         return service.create(req);
+    }
+
+    @PostMapping("/quick")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasAnyAuthority('CUSTOMERS_MANAGE','QUOTATIONS_CREATE')")
+    @Operation(summary = "Alta rápida de cliente desde la cotización (sólo nombre)")
+    public CustomerDto quick(@Valid @RequestBody QuickCustomerRequest req) {
+        return service.quickCreate(req);
     }
 
     @GetMapping("/{id}")

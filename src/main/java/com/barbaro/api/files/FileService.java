@@ -192,7 +192,7 @@ public class FileService {
             case PRODUCT_IMAGE -> CurrentUser.has(Perms.PRODUCTS_CREATE) || CurrentUser.has(Perms.PRODUCTS_UPDATE);
             case CATEGORY_IMAGE -> CurrentUser.has(Perms.CATEGORIES_MANAGE);
             case MATERIAL_IMAGE -> CurrentUser.has(Perms.MATERIALS_MANAGE);
-            case OPTION_IMAGE -> CurrentUser.has(Perms.ATTRIBUTES_MANAGE);
+            case OPTION_IMAGE -> false; // módulo de características retirado
             case LOGO -> CurrentUser.has(Perms.SETTINGS_MANAGE);
             case PAYMENT_RECEIPT -> CurrentUser.has(Perms.CUSTOMER_PAYMENTS_REGISTER) || CurrentUser.has(Perms.SUPPLIER_PAYMENTS_REGISTER);
         };

@@ -24,13 +24,13 @@ public class CustomerService {
     private final AuditService audit;
 
     public record CustomerDto(Long id, String firstName, String lastName, String displayName, String tradeName, String legalName,
-                              String phone, String whatsapp, String email, String address, String city, String state,
+                              String whatsapp, String email, String address, String city, String state,
                               String postalCode, String rfc, String taxRegime, String taxNotes, String notes, boolean active,
                               Instant createdAt, Instant updatedAt, Long version) {}
 
     public record CustomerRequest(@NotBlank(message = "Escribe el nombre.") @Size(max = 100) String firstName,
                                   @Size(max = 100) String lastName, @Size(max = 150) String tradeName,
-                                  @Size(max = 200) String legalName, @Size(max = 40) String phone, @Size(max = 40) String whatsapp,
+                                  @Size(max = 200) String legalName, @Size(max = 40) String whatsapp,
                                   @Email(message = "Correo no válido.") @Size(max = 180) String email,
                                   @Size(max = 300) String address, @Size(max = 100) String city, @Size(max = 100) String state,
                                   @Pattern(regexp = "^$|^[0-9]{5}$", message = "El código postal debe tener 5 dígitos.") String postalCode,
@@ -38,7 +38,12 @@ public class CustomerService {
                                   @Size(max = 150) String taxRegime, @Size(max = 500) String taxNotes,
                                   @Size(max = 2000) String notes, Long version) {}
 
-    public record DuplicateWarning(Long id, String displayName, String phone, String email, String reason) {}
+    public record DuplicateWarning(Long id, String displayName, String whatsapp, String email, String reason) {}
+
+    /** Alta rápida desde la cotización: basta con el nombre. */
+    public record QuickCustomerRequest(@NotBlank(message = "Escribe el nombre del cliente.") @Size(max = 200) String name,
+                                       @Size(max = 40) String whatsapp,
+                                       @Email(message = "Correo no válido.") @Size(max = 180) String email) {}
 
     public CustomerService(CustomerRepository repo, AuditService audit) {
         this.repo = repo;
@@ -76,10 +81,9 @@ public class CustomerService {
         return repo.findPossibleDuplicates(excludeId, mail, d, name).stream().map(c -> {
             String reason;
             if (mail != null && mail.equalsIgnoreCase(c.getEmail())) reason = "Mismo correo";
-            else if (d != null && ((c.getPhone() != null && c.getPhone().replaceAll("[^0-9]", "").endsWith(d))
-                    || (c.getWhatsapp() != null && c.getWhatsapp().replaceAll("[^0-9]", "").endsWith(d)))) reason = "Mismo teléfono";
+            else if (d != null && c.getWhatsapp() != null && c.getWhatsapp().replaceAll("[^0-9]", "").endsWith(d)) reason = "Mismo WhatsApp";
             else reason = "Mismo nombre";
-            return new DuplicateWarning(c.getId(), c.displayName(), c.getPhone(), c.getEmail(), reason);
+            return new DuplicateWarning(c.getId(), c.displayName(), c.getWhatsapp(), c.getEmail(), reason);
         }).toList();
     }
 
@@ -90,6 +94,21 @@ public class CustomerService {
         c.setCreatedBy(com.barbaro.api.security.CurrentUser.id());
         repo.save(c);
         audit.record("CUSTOMER_CREATED", "CUSTOMER", c.getId(), "Registró al cliente " + c.displayName());
+        return toDto(c);
+    }
+
+    @Transactional
+    public CustomerDto quickCreate(QuickCustomerRequest req) {
+        String name = req.name().trim().replaceAll("\s+", " ");
+        int sp = name.indexOf(' ');
+        Customer c = new Customer();
+        c.setFirstName(sp > 0 ? name.substring(0, sp) : name);
+        c.setLastName(sp > 0 ? name.substring(sp + 1) : null);
+        c.setWhatsapp(Codes.blankToNull(req.whatsapp()));
+        c.setEmail(req.email() == null || req.email().isBlank() ? null : req.email().trim().toLowerCase(Locale.ROOT));
+        c.setCreatedBy(com.barbaro.api.security.CurrentUser.id());
+        repo.save(c);
+        audit.record("CUSTOMER_CREATED", "CUSTOMER", c.getId(), "Registró al cliente " + c.displayName() + " desde una cotización");
         return toDto(c);
     }
 
@@ -133,7 +152,6 @@ public class CustomerService {
         c.setLastName(Codes.blankToNull(r.lastName()));
         c.setTradeName(Codes.blankToNull(r.tradeName()));
         c.setLegalName(Codes.blankToNull(r.legalName()));
-        c.setPhone(Codes.blankToNull(r.phone()));
         c.setWhatsapp(Codes.blankToNull(r.whatsapp()));
         c.setEmail(r.email() == null || r.email().isBlank() ? null : r.email().trim().toLowerCase(Locale.ROOT));
         c.setAddress(Codes.blankToNull(r.address()));
@@ -148,7 +166,7 @@ public class CustomerService {
 
     public static CustomerDto toDto(Customer c) {
         return new CustomerDto(c.getId(), c.getFirstName(), c.getLastName(), c.displayName(), c.getTradeName(), c.getLegalName(),
-                c.getPhone(), c.getWhatsapp(), c.getEmail(), c.getAddress(), c.getCity(), c.getState(), c.getPostalCode(), c.getRfc(),
+                c.getWhatsapp(), c.getEmail(), c.getAddress(), c.getCity(), c.getState(), c.getPostalCode(), c.getRfc(),
                 c.getTaxRegime(), c.getTaxNotes(), c.getNotes(), c.isActive(), c.getCreatedAt(), c.getUpdatedAt(), c.getVersion());
     }
 

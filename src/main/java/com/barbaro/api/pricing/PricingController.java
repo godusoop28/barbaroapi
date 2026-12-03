@@ -1,5 +1,6 @@
 package com.barbaro.api.pricing;
 
+import com.barbaro.api.common.ApiException;
 import com.barbaro.api.common.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -7,8 +8,6 @@ import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.List;
 
 import static com.barbaro.api.pricing.PricingDtos.*;
 
@@ -24,28 +23,33 @@ public class PricingController {
 
     @PostMapping("/pricing/calculate")
     @PreAuthorize("hasAuthority('PRODUCTS_VIEW')")
-    @Operation(summary = "Calcular precio de una configuración (desglose de costos sólo con COSTS_VIEW)")
+    @Operation(summary = "Calcular el precio de un producto, con medidas originales o personalizadas (costos sólo con COSTS_VIEW)")
     public PricingResponse calculate(@Valid @RequestBody CalculateRequest req) {
         return service.calculate(req);
     }
 
-    @PostMapping("/pricing/validate-configuration")
+    @PostMapping("/pricing/calculate-custom-dimensions")
     @PreAuthorize("hasAuthority('PRODUCTS_VIEW')")
-    @Operation(summary = "Validar una configuración (opciones, combinaciones y reglas)")
-    public PricingResponse validate(@Valid @RequestBody CalculateRequest req) {
-        return service.calculate(new CalculateRequest(req.productId(), req.sizeId(), req.selections(), 1, null, null));
+    @Operation(summary = "Estimar el precio por cambio de medidas (regla de tres sobre el costo de referencia)")
+    public PricingResponse calculateCustom(@Valid @RequestBody CalculateRequest req) {
+        if (req.customDimensions() == null) throw ApiException.field("customDimensions", "Indica las medidas solicitadas.");
+        return service.calculate(req);
+    }
+
+    @PostMapping("/pricing/composition-preview")
+    @PreAuthorize("hasAuthority('COSTS_VIEW')")
+    @Operation(summary = "Vista previa del costo de una composición de materiales (ficha de producto)")
+    public CompositionPreview preview(@Valid @RequestBody CompositionPreviewRequest req) {
+        return service.preview(req);
     }
 
     @GetMapping("/pricing/rules")
     @PreAuthorize("hasAuthority('PRICING_VIEW')")
-    public PageResponse<RuleDto> rules(@RequestParam(required = false) String q,
-                                       @RequestParam(required = false) PricingModel.TargetType targetType,
-                                       @RequestParam(required = false) Long productId, @RequestParam(required = false) Boolean active,
-                                       @RequestParam(required = false) Long optionId, @RequestParam(required = false) Long materialId,
-                                       @RequestParam(required = false) Long gradeId,
+    public PageResponse<RuleDto> rules(@RequestParam(required = false) String q, @RequestParam(required = false) Long productId,
+                                       @RequestParam(required = false) Boolean active, @RequestParam(required = false) Long materialId,
                                        @RequestParam(required = false) Integer page, @RequestParam(required = false) Integer size,
                                        @RequestParam(required = false) String sort) {
-        return service.listRules(q, targetType, productId, active, optionId, materialId, gradeId, page, size, sort);
+        return service.listRules(q, productId, active, materialId, page, size, sort);
     }
 
     @GetMapping("/pricing/rules/{id}")
@@ -57,7 +61,7 @@ public class PricingController {
     @PostMapping("/pricing/rules")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAuthority('PRICING_MANAGE')")
-    @Operation(summary = "Crear regla de precio (se rechazan reglas ambiguas)")
+    @Operation(summary = "Crear regla de precio de un material (una activa por material y alcance)")
     public RuleDto createRule(@Valid @RequestBody RuleRequest req) {
         return service.createRule(req);
     }
@@ -66,26 +70,5 @@ public class PricingController {
     @PreAuthorize("hasAuthority('PRICING_MANAGE')")
     public RuleDto updateRule(@PathVariable Long id, @Valid @RequestBody RuleRequest req) {
         return service.updateRule(id, req);
-    }
-
-    @GetMapping("/products/{id}/pricing-overrides")
-    @PreAuthorize("hasAuthority('PRICING_VIEW')")
-    public List<OverrideDto> overrides(@PathVariable Long id) {
-        return service.listOverrides(id);
-    }
-
-    @PostMapping("/products/{id}/pricing-overrides")
-    @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasAuthority('PRICING_MANAGE')")
-    @Operation(summary = "Definir precio o costo especial para una configuración exacta")
-    public OverrideDto createOverride(@PathVariable Long id, @Valid @RequestBody OverrideRequest req) {
-        return service.createOverride(id, req);
-    }
-
-    @DeleteMapping("/products/{id}/pricing-overrides/{overrideId}")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    @PreAuthorize("hasAuthority('PRICING_MANAGE')")
-    public void deactivateOverride(@PathVariable Long id, @PathVariable Long overrideId) {
-        service.deactivateOverride(id, overrideId);
     }
 }

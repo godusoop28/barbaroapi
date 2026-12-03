@@ -7,6 +7,10 @@ import lombok.Setter;
 
 import java.math.BigDecimal;
 
+/**
+ * Regla de precio asociada directamente a un material (global o limitada a un producto).
+ * Las reglas históricas sobre opciones, rangos o tamaños se conservan desactivadas.
+ */
 @Entity
 @Table(name = "pricing_rules")
 @Getter
@@ -20,7 +24,7 @@ public class PricingRule extends TimestampedEntity {
     private String description;
     @Enumerated(EnumType.STRING)
     @Column(name = "target_type", nullable = false)
-    private PricingModel.TargetType targetType;
+    private PricingModel.TargetType targetType = PricingModel.TargetType.MATERIAL;
     @Column(name = "option_id")
     private Long optionId;
     @Column(name = "material_id")
@@ -42,6 +46,8 @@ public class PricingRule extends TimestampedEntity {
     private PricingModel.ComponentType componentType;
     @Column(nullable = false)
     private BigDecimal value = BigDecimal.ZERO;
+    @Column(name = "reference_price")
+    private BigDecimal referencePrice;
     @Column(name = "unit_code")
     private String unitCode;
     @Column(nullable = false)
@@ -55,16 +61,7 @@ public class PricingRule extends TimestampedEntity {
     @Column(name = "updated_by")
     private Long updatedBy;
 
-    public Long targetId() {
-        return switch (targetType) {
-            case OPTION -> optionId;
-            case MATERIAL -> materialId;
-            case GRADE -> gradeId;
-        };
-    }
-
     public PricingModel.RuleData toData() {
-        return new PricingModel.RuleData(id, name, targetType, targetId(), productId, sizeId, ruleType, baseType, componentType,
-                value, unitCode, priority, stackable);
+        return new PricingModel.RuleData(id, name, ruleType, baseType, value, referencePrice, unitCode, productId != null);
     }
 }

@@ -1,6 +1,6 @@
-# Blueprint de Render para la API de BÁRBARO.
+# Blueprint de Render para la API de Barbaro.
 # No crea infraestructura por sí mismo: se aplica desde el panel de Render (New > Blueprint)
-# cuando BÁRBARO autorice la contratación. Revisa planes y precios vigentes antes de aplicarlo.
+# cuando Barbaro autorice la contratación. Revisa planes y precios vigentes antes de aplicarlo.
 # API y base de datos en la MISMA región para usar la conexión interna.
 databases:
   - name: barbarodb

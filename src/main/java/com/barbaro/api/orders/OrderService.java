@@ -10,7 +10,12 @@ import com.barbaro.api.common.Money;
 import com.barbaro.api.common.PageResponse;
 import com.barbaro.api.common.Pagination;
 import com.barbaro.api.payments.BalanceCalculator;
+import com.barbaro.api.documents.LineSnapshot;
+import com.barbaro.api.documents.PdfOptions;
 import com.barbaro.api.quotations.*;
+import com.barbaro.api.settings.SettingsService;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.barbaro.api.security.CurrentUser;
 import com.barbaro.api.security.Perms;
 import com.barbaro.api.settings.DocumentSequenceService;
@@ -44,6 +49,8 @@ public class OrderService {
     private final QuotationRepository quotations;
     private final QuotationItemRepository quotationItems;
     private final QuotationItemOptionRepository itemOptions;
+    private final SettingsService settings;
+    private final ObjectMapper mapper;
     private final SupplierRepository suppliers;
     private final DocumentSequenceService sequences;
     private final AuditService audit;
@@ -53,7 +60,8 @@ public class OrderService {
     public OrderService(OrderRepository orders, OrderItemRepository items, OrderSupplierRepository assignments,
                         QuotationRepository quotations, QuotationItemRepository quotationItems,
                         QuotationItemOptionRepository itemOptions, SupplierRepository suppliers, DocumentSequenceService sequences,
-                        AuditService audit, AuditLogRepository auditLogs, BusinessClock clock) {
+                        AuditService audit, AuditLogRepository auditLogs, BusinessClock clock, SettingsService settings,
+                        ObjectMapper mapper) {
         this.orders = orders;
         this.items = items;
         this.assignments = assignments;
@@ -65,6 +73,8 @@ public class OrderService {
         this.audit = audit;
         this.auditLogs = auditLogs;
         this.clock = clock;
+        this.settings = settings;
+        this.mapper = mapper;
     }
 
     // =================================================================== creación desde cotización
@@ -91,6 +101,17 @@ public class OrderService {
         o.setTotalPaid(Money.zero());
         o.setBalance(q.getTotal());
         o.setEstimatedCost(q.getTotalCost());
+        o.setProductsSubtotal(q.getProductsSubtotal());
+        o.setDiscountAmount(q.getLineDiscountsTotal().add(q.getGeneralDiscountAmount()));
+        o.setFreightAmount(q.getFreightAmount());
+        o.setPackagingAmount(q.getPackagingAmount());
+        o.setTaxBase(q.getTaxBase());
+        o.setApplyTax(q.isApplyTax());
+        o.setTaxRate(q.getTaxRate());
+        o.setAdvancePercent(q.getAdvancePercent());
+        o.setTermsSnapshot(q.getTermsSnapshot());
+        o.setQuotationNotes(q.getNotes());
+        o.setPdfOptions(q.getPdfOptions());
         o.setCreatedBy(CurrentUser.id());
         orders.saveAndFlush(o);
 
@@ -118,6 +139,11 @@ public class OrderService {
             oi.setUnitPrice(qi.getUnitPrice());
             oi.setNetAmount(qi.getNetAmount());
             oi.setUnitCost(qi.getUnitCost());
+            oi.setCategoryName(qi.getCategoryName());
+            oi.setImageFileId(qi.getImageFileId());
+            oi.setGrossAmount(qi.getGrossAmount());
+            oi.setDiscountAmount(qi.getDiscountAmount());
+            oi.setSnapshot(qi.getSnapshot() == null ? new LineSnapshot() : qi.getSnapshot().copy());
             items.save(oi);
         }
         audit.record("ORDER_CREATED", "ORDER", o.getId(), "Creó el pedido " + o.getFolio() + " a partir de la cotización " + q.getFolio());
@@ -292,9 +318,15 @@ public class OrderService {
         boolean profits = CurrentUser.has(Perms.PROFITS_VIEW);
         String qFolio = quotations.findById(o.getQuotationId()).map(Quotation::getFolio).orElse(null);
         List<OrderItemDto> its = items.findByOrderIdOrderBySortOrderAscIdAsc(o.getId()).stream()
-                .map(i -> new OrderItemDto(i.getId(), i.getProductId(), i.getProductName(), i.getBaseCode(), i.getConfigCode(),
-                        i.getDescription(), i.getOptionsText(), i.getDimensionsText(), i.getImageUrl(), i.getQuantity(),
-                        i.getUnitPrice(), i.getNetAmount(), costs ? i.getUnitCost() : null)).toList();
+                .map(i -> {
+                    LineSnapshot s = i.getSnapshot();
+                    return new OrderItemDto(i.getId(), i.getProductId(), i.getCategoryName(), i.getBaseCode(), i.getDescription(),
+                            i.getOptionsText(), i.getDimensionsText(), s == null ? null : s.getMaterialsText(),
+                            s == null ? null : s.getManufacturingTimeText(), i.getImageUrl(), s != null && s.isCustomDimensions(),
+                            QuotationService.customDto(s, costs, i.getDimensionsText()), i.getQuantity(), i.getUnitPrice(),
+                            i.getGrossAmount() == null ? i.getNetAmount() : i.getGrossAmount(), i.getDiscountAmount(), i.getNetAmount(),
+                            costs ? i.getUnitCost() : null);
+                }).toList();
         List<OrderSupplier> as = assignments.findByOrderIdOrderByIdAsc(o.getId());
         BigDecimal agreed = Money.zero(), paid = Money.zero();
         for (OrderSupplier a : as) {
@@ -310,12 +342,31 @@ public class OrderService {
         List<String> allowed = TRANSITIONS.get(o.getStatus()).stream().map(Enum::name).toList();
         return new OrderDetail(o.getId(), o.getFolio(), o.getQuotationId(), qFolio, o.getCustomerId(), o.getCustomerName(),
                 o.getCustomerPhone(), o.getCustomerEmail(), o.getStatus().name(), o.getFinancialStatus().name(), o.getEstimatedDelivery(),
-                o.getDeliveryAddress(), o.getNotes(), o.getCurrency(), o.getSubtotal(), o.getTaxAmount(), o.getTotal(),
-                o.getAdvanceRequired(), money ? o.getTotalPaid() : null, money ? o.getBalance() : null,
+                o.getDeliveryAddress(), o.getNotes(), o.getQuotationNotes(), o.getCurrency(), o.getProductsSubtotal(), o.getDiscountAmount(),
+                o.getFreightAmount(), o.getPackagingAmount(), o.getSubtotal(), o.isApplyTax(), o.getTaxRate(), o.getTaxAmount(), o.getTotal(),
+                o.getAdvancePercent(), o.getAdvanceRequired(), money ? o.getTotalPaid() : null, money ? o.getBalance() : null,
                 money ? BalanceCalculator.advancePending(o.getAdvanceRequired(), o.getTotalPaid()) : null,
                 costs ? o.getEstimatedCost() : null, supplierMoney ? agreed : null, supplierMoney ? paid : null,
-                supplierMoney ? agreed.subtract(paid) : null, profit, its, assignmentDtos(as), allowed, history,
+                supplierMoney ? agreed.subtract(paid) : null, profit, its, assignmentDtos(as), terms(o), PdfOptions.parse(mapper, o.getPdfOptions()),
+                allowed, history,
                 o.getConfirmedAt(), o.getDeliveredAt(), o.getCancelledAt(), o.getCancelReason(), o.getCreatedAt(), o.getVersion());
+    }
+
+    public List<SettingsService.TermSnapshot> terms(Order o) {
+        if (o.getTermsSnapshot() == null) return settings.currentTerms();
+        try {
+            return mapper.readValue(o.getTermsSnapshot(), new TypeReference<>() {});
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    @Transactional
+    public OrderDetail updatePdfOptions(Long id, PdfOptions options) {
+        Order o = find(id);
+        o.setPdfOptions(options.toJson(mapper));
+        orders.save(o);
+        return detail(o);
     }
 
     public static String statusName(Order.Status s) {

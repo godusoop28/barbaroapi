@@ -14,7 +14,7 @@
     <artifactId>barbaroapi</artifactId>
     <version>1.0.0</version>
     <name>barbaroapi</name>
-    <description>API del sistema administrativo de BÁRBARO Interiorismo</description>
+    <description>API del sistema administrativo de Barbaro Interiorismo</description>
 
     <properties>
         <java.version>21</java.version>

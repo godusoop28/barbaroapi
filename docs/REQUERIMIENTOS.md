@@ -23,4 +23,4 @@ Autenticación, usuarios, roles/permisos, dashboard, categorías, productos, mat
 ## Fuera de alcance (fase 1)
 Tienda en línea, catálogo/portal público, carrito, pasarelas de pago, portal de proveedores, imágenes con IA, 3D, CFDI, contabilidad, conciliación bancaria, inventario avanzado, planeación de producción, paqueterías. No se muestran módulos deshabilitados de estas funciones.
 
-Ver [PENDIENTES_CLIENTE.md](PENDIENTES_CLIENTE.md) para la información que debe proporcionar BÁRBARO.
+Ver [PENDIENTES_CLIENTE.md](PENDIENTES_CLIENTE.md) para la información que debe proporcionar Barbaro.

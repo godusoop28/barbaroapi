@@ -7,6 +7,9 @@ import com.barbaro.api.common.PageResponse;
 import com.barbaro.api.common.Pagination;
 import com.barbaro.api.files.FileService;
 import com.barbaro.api.files.StoredFile;
+import com.barbaro.api.pricing.PricingModel;
+import com.barbaro.api.pricing.PricingService;
+import com.barbaro.api.products.ProductMaterialRepository;
 import com.barbaro.api.security.CurrentUser;
 import com.barbaro.api.security.Perms;
 import com.barbaro.api.suppliers.Supplier;
@@ -17,6 +20,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.text.Normalizer;
 import java.time.Instant;
 import java.util.*;
 import java.util.function.Function;
@@ -25,54 +29,47 @@ import java.util.stream.Collectors;
 @Service
 public class MaterialService {
     private final MaterialTypeRepository types;
-    private final MaterialGradeRepository grades;
     private final MaterialRepository materials;
+    private final ProductMaterialRepository composition;
     private final SupplierRepository suppliers;
+    private final PricingService pricing;
     private final FileService files;
     private final AuditService audit;
     private final JdbcTemplate jdbc;
 
     // ---------------------------------------------------------------- DTOs
-    public record TypeDto(Long id, String name, String code, String defaultUnit, String description, int sortOrder,
-                          boolean active, long materialCount, List<GradeDto> grades, Long version) {}
+    public record TypeDto(Long id, String name, String code, String defaultUnit, int sortOrder, boolean active, long materialCount,
+                          Long version) {}
 
     public record TypeRequest(@NotBlank(message = "Escribe el nombre.") @Size(max = 80) String name,
-                              @NotBlank(message = "Escribe el código.") @Size(max = 10) String code,
-                              String defaultUnit, @Size(max = 300) String description, Integer sortOrder, Boolean active,
-                              Long version) {}
+                              @Size(max = 10) String code, String defaultUnit, Integer sortOrder, Boolean active, Long version) {}
 
-    public record GradeDto(Long id, Long materialTypeId, String name, String code, String description, int sortOrder,
-                           boolean active, Long version) {}
+    /**
+     * priceStatus: CONFIRMED (precio capturado o definido por regla), PENDING (sin precio: no es cero) o INACTIVE.
+     * unitPrice, effectiveUnitPrice y ruleSummary sólo se incluyen con COSTS_VIEW o PRICING_MANAGE.
+     */
+    public record MaterialDto(Long id, String name, Long materialTypeId, String materialTypeName, FileService.FileDto image,
+                              String unitCode, BigDecimal unitPrice, BigDecimal effectiveUnitPrice, String ruleSummary,
+                              String priceStatus, String currency, Long supplierId, String supplierName, boolean active,
+                              long productsCount, Instant updatedAt, Long version) {}
 
-    public record GradeRequest(@NotBlank(message = "Escribe el nombre.") @Size(max = 80) String name,
-                               @NotBlank(message = "Escribe el código.") @Size(max = 10) String code,
-                               @Size(max = 300) String description, Integer sortOrder, Boolean active, Long version) {}
-
-    /** unitPrice sólo se incluye con COSTS_VIEW o PRICING_MANAGE. */
-    public record MaterialDto(Long id, String code, String name, Long materialTypeId, String materialTypeName, Long gradeId,
-                              String gradeName, String description, FileService.FileDto image, String colorHex, String unitCode,
-                              BigDecimal unitPrice, String currency, Long supplierId, String supplierName, boolean active,
-                              String notes, Instant updatedAt, Long version) {}
-
-    public record MaterialRequest(@NotBlank(message = "Escribe el código.") @Size(max = 20) String code,
-                                  @NotBlank(message = "Escribe el nombre.") @Size(max = 150) String name,
+    public record MaterialRequest(@NotBlank(message = "Escribe el nombre del material.") @Size(max = 150) String name,
                                   @NotNull(message = "Selecciona el tipo de material.") Long materialTypeId,
-                                  Long gradeId,
-                                  @Size(max = 500) String description,
-                                  Long imageFileId,
-                                  @Pattern(regexp = "^#[0-9A-Fa-f]{6}$", message = "Color no válido (ej. #A1B2C3).") String colorHex,
-                                  @NotBlank(message = "Selecciona la unidad.") String unitCode,
-                                  @DecimalMin(value = "0", message = "El precio no puede ser negativo.") BigDecimal unitPrice,
+                                  @NotBlank(message = "Selecciona la unidad de medida.") String unitCode,
+                                  @DecimalMin(value = "0.0001", message = "El precio debe ser mayor a cero. Déjalo vacío si aún está pendiente.")
+                                  @Digits(integer = 10, fraction = 4, message = "Usa máximo cuatro decimales.") BigDecimal unitPrice,
                                   Long supplierId,
-                                  @Size(max = 1000) String notes,
+                                  Long imageFileId,
+                                  Boolean active,
                                   Long version) {}
 
-    public MaterialService(MaterialTypeRepository types, MaterialGradeRepository grades, MaterialRepository materials,
-                           SupplierRepository suppliers, FileService files, AuditService audit, JdbcTemplate jdbc) {
+    public MaterialService(MaterialTypeRepository types, MaterialRepository materials, ProductMaterialRepository composition,
+                           SupplierRepository suppliers, PricingService pricing, FileService files, AuditService audit, JdbcTemplate jdbc) {
         this.types = types;
-        this.grades = grades;
         this.materials = materials;
+        this.composition = composition;
         this.suppliers = suppliers;
+        this.pricing = pricing;
         this.files = files;
         this.audit = audit;
         this.jdbc = jdbc;
@@ -81,14 +78,12 @@ public class MaterialService {
     // ---------------------------------------------------------------- Tipos
     @Transactional(readOnly = true)
     public List<TypeDto> listTypes() {
-        Map<Long, List<GradeDto>> byType = grades.findAllByOrderBySortOrderAscNameAsc().stream()
-                .map(MaterialService::toGradeDto).collect(Collectors.groupingBy(GradeDto::materialTypeId));
         Map<Long, Long> counts = new HashMap<>();
         jdbc.query("select material_type_id, count(*) from materials group by material_type_id",
                 rs -> { counts.put(rs.getLong(1), rs.getLong(2)); });
         return types.findAllByOrderBySortOrderAscNameAsc().stream()
-                .map(t -> new TypeDto(t.getId(), t.getName(), t.getCode(), t.getDefaultUnit(), t.getDescription(), t.getSortOrder(),
-                        t.isActive(), counts.getOrDefault(t.getId(), 0L), byType.getOrDefault(t.getId(), List.of()), t.getVersion()))
+                .map(t -> new TypeDto(t.getId(), t.getName(), t.getCode(), t.getDefaultUnit(), t.getSortOrder(), t.isActive(),
+                        counts.getOrDefault(t.getId(), 0L), t.getVersion()))
                 .toList();
     }
 
@@ -112,60 +107,39 @@ public class MaterialService {
     }
 
     private void applyType(MaterialType t, TypeRequest req, Long id) {
-        String code = Codes.segment(req.code());
+        String code = req.code() == null || req.code().isBlank() ? (t.getCode() != null ? t.getCode() : codeFromName(req.name())) : Codes.segment(req.code());
         if (code == null || !code.matches("^[A-Z0-9]{2,10}$")) throw ApiException.field("code", "Usa de 2 a 10 letras o números.");
-        types.findByCode(code).filter(x -> !x.getId().equals(id))
-                .ifPresent(x -> { throw ApiException.field("code", "Ya existe un tipo con ese código."); });
+        String base = code;
+        int n = 2;
+        while (true) {
+            final String candidate = code;
+            Optional<MaterialType> other = types.findByCode(candidate).filter(x -> !x.getId().equals(id));
+            if (other.isEmpty()) break;
+            if (req.code() != null && !req.code().isBlank()) throw ApiException.field("code", "Ya existe un tipo con ese código.");
+            code = (base.length() > 8 ? base.substring(0, 8) : base) + n++;
+        }
         types.findByNameIgnoreCase(req.name().trim()).filter(x -> !x.getId().equals(id))
                 .ifPresent(x -> { throw ApiException.field("name", "Ya existe un tipo con ese nombre."); });
         t.setName(req.name().trim());
         t.setCode(code);
         t.setDefaultUnit(Codes.blankToNull(req.defaultUnit()));
-        t.setDescription(Codes.blankToNull(req.description()));
         if (req.sortOrder() != null) t.setSortOrder(req.sortOrder());
         if (req.active() != null) t.setActive(req.active());
     }
 
-    // ---------------------------------------------------------------- Rangos
-    @Transactional
-    public GradeDto createGrade(Long typeId, GradeRequest req) {
-        types.findById(typeId).orElseThrow(() -> ApiException.notFound("El tipo de material"));
-        MaterialGrade g = new MaterialGrade();
-        g.setMaterialTypeId(typeId);
-        applyGrade(g, req, null);
-        grades.save(g);
-        audit.record("MATERIAL_GRADE_CREATED", "MATERIAL_GRADE", g.getId(), "Creó el rango comercial " + g.getName());
-        return toGradeDto(g);
-    }
-
-    @Transactional
-    public GradeDto updateGrade(Long id, GradeRequest req) {
-        MaterialGrade g = grades.findById(id).orElseThrow(() -> ApiException.notFound("El rango comercial"));
-        checkVersion(g.getVersion(), req.version());
-        applyGrade(g, req, id);
-        grades.save(g);
-        audit.record("MATERIAL_GRADE_UPDATED", "MATERIAL_GRADE", id, "Modificó el rango comercial " + g.getName());
-        return toGradeDto(g);
-    }
-
-    private void applyGrade(MaterialGrade g, GradeRequest req, Long id) {
-        String code = Codes.segment(req.code());
-        if (code == null || !code.matches("^[A-Z0-9]{1,10}$")) throw ApiException.field("code", "Usa de 1 a 10 letras o números.");
-        grades.findByMaterialTypeIdAndCode(g.getMaterialTypeId(), code).filter(x -> !x.getId().equals(id))
-                .ifPresent(x -> { throw ApiException.field("code", "Ya existe un rango con ese código."); });
-        g.setName(req.name().trim());
-        g.setCode(code);
-        g.setDescription(Codes.blankToNull(req.description()));
-        if (req.sortOrder() != null) g.setSortOrder(req.sortOrder());
-        if (req.active() != null) g.setActive(req.active());
+    private static String codeFromName(String name) {
+        String s = Normalizer.normalize(name == null ? "" : name, Normalizer.Form.NFD).replaceAll("\\p{M}", "")
+                .toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "");
+        if (s.length() < 2) s = "TIPO";
+        return s.length() > 6 ? s.substring(0, 6) : s;
     }
 
     // ---------------------------------------------------------------- Materiales
     @Transactional(readOnly = true)
-    public PageResponse<MaterialDto> list(String q, Long typeId, Long gradeId, Long supplierId, Boolean active,
+    public PageResponse<MaterialDto> list(String q, Long typeId, Long supplierId, Boolean active, Boolean pending,
                                           Integer page, Integer size, String sort) {
-        var pageable = Pagination.of(page, size, sort, Set.of("name", "code", "unitPrice", "updatedAt"), "name,asc");
-        var result = materials.search(Codes.like(q), typeId, gradeId, supplierId, active, pageable);
+        var pageable = Pagination.of(page, size, sort, Set.of("name", "unitPrice", "updatedAt"), "name,asc");
+        var result = materials.search(Codes.like(q), typeId, supplierId, active, Boolean.TRUE.equals(pending), Boolean.FALSE.equals(pending), pageable);
         return PageResponse.of(result, toDtos(result.getContent()));
     }
 
@@ -177,13 +151,14 @@ public class MaterialService {
     @Transactional
     public MaterialDto create(MaterialRequest req) {
         Material m = new Material();
-        applyMaterial(m, req, null);
-        if (req.unitPrice() != null && req.unitPrice().signum() > 0) {
+        apply(m, req, null);
+        if (req.unitPrice() != null) {
             CurrentUser.require(Perms.PRICING_MANAGE);
             m.setUnitPrice(req.unitPrice());
         }
         materials.save(m);
-        audit.record("MATERIAL_CREATED", "MATERIAL", m.getId(), "Creó el material " + m.getCode() + " — " + m.getName());
+        audit.record("MATERIAL_CREATED", "MATERIAL", m.getId(), "Creó el material " + m.getName()
+                + (m.getUnitPrice() == null ? " (precio pendiente)" : ""));
         return get(m.getId());
     }
 
@@ -192,16 +167,27 @@ public class MaterialService {
         Material m = find(id);
         checkVersion(m.getVersion(), req.version());
         BigDecimal before = m.getUnitPrice();
-        applyMaterial(m, req, id);
-        if (req.unitPrice() != null && req.unitPrice().compareTo(before) != 0) {
+        String beforeUnit = m.getUnitCode();
+        apply(m, req, id);
+        if (!Objects.equals(beforeUnit, m.getUnitCode())) {
+            long used = composition.countProductsUsing(id);
+            if (used > 0) {
+                throw ApiException.field("unitCode", "El material se usa en " + used + (used == 1 ? " producto" : " productos")
+                        + " con cantidades en " + beforeUnit + ". Para cambiar la unidad, crea un material nuevo o actualiza primero esos productos.");
+            }
+        }
+        boolean priceChanged = before == null ? req.unitPrice() != null : req.unitPrice() == null || req.unitPrice().compareTo(before) != 0;
+        if (priceChanged) {
             CurrentUser.require(Perms.PRICING_MANAGE);
             m.setUnitPrice(req.unitPrice());
-            audit.record("MATERIAL_PRICE_CHANGED", "MATERIAL", id,
-                    "Cambió el precio del material " + m.getCode() + " — " + m.getName(),
-                    Map.of("unitPrice", before), Map.of("unitPrice", req.unitPrice()));
+            Map<String, Object> b = new HashMap<>();
+            b.put("unitPrice", before);
+            Map<String, Object> a = new HashMap<>();
+            a.put("unitPrice", req.unitPrice());
+            audit.record("MATERIAL_PRICE_CHANGED", "MATERIAL", id, "Cambió el precio del material " + m.getName(), b, a);
         }
         materials.save(m);
-        audit.record("MATERIAL_UPDATED", "MATERIAL", id, "Modificó el material " + m.getCode() + " — " + m.getName());
+        audit.record("MATERIAL_UPDATED", "MATERIAL", id, "Modificó el material " + m.getName());
         return get(id);
     }
 
@@ -215,32 +201,22 @@ public class MaterialService {
         return get(id);
     }
 
-    private void applyMaterial(Material m, MaterialRequest req, Long id) {
-        String code = Codes.normalize(req.code());
-        if (code == null || code.isEmpty()) throw ApiException.field("code", "Escribe un código válido.");
-        materials.findByCode(code).filter(x -> !x.getId().equals(id))
-                .ifPresent(x -> { throw ApiException.field("code", "Ya existe un material con ese código."); });
-        types.findById(req.materialTypeId()).orElseThrow(() -> ApiException.field("materialTypeId", "El tipo de material no existe."));
-        if (req.gradeId() != null) {
-            MaterialGrade g = grades.findById(req.gradeId()).orElseThrow(() -> ApiException.field("gradeId", "El rango no existe."));
-            if (!g.getMaterialTypeId().equals(req.materialTypeId())) {
-                throw ApiException.field("gradeId", "El rango no pertenece al tipo de material seleccionado.");
-            }
-        }
-        Integer unitExists = jdbc.queryForObject("select count(*) from measurement_units where code = ?", Integer.class, req.unitCode());
-        if (unitExists == null || unitExists == 0) throw ApiException.field("unitCode", "La unidad no existe.");
+    private void apply(Material m, MaterialRequest req, Long id) {
+        MaterialType type = types.findById(req.materialTypeId()).orElseThrow(() -> ApiException.field("materialTypeId", "El tipo de material no existe."));
+        String name = req.name().trim();
+        boolean dup = id == null ? materials.existsByMaterialTypeIdAndNameIgnoreCase(type.getId(), name) : materials.existsOther(type.getId(), name, id);
+        if (dup) throw ApiException.field("name", "Ya existe un material «" + name + "» en " + type.getName() + ".");
+        Boolean unitActive = jdbc.query("select active from measurement_units where code = ?", rs -> rs.next() ? rs.getBoolean(1) : null, req.unitCode());
+        if (unitActive == null) throw ApiException.field("unitCode", "La unidad no existe.");
+        if (!unitActive && !req.unitCode().equals(m.getUnitCode())) throw ApiException.field("unitCode", "Esa unidad ya no está disponible.");
         if (req.supplierId() != null && !suppliers.existsById(req.supplierId())) {
             throw ApiException.field("supplierId", "El proveedor no existe.");
         }
-        m.setCode(code);
-        m.setName(req.name().trim());
-        m.setMaterialTypeId(req.materialTypeId());
-        m.setGradeId(req.gradeId());
-        m.setDescription(Codes.blankToNull(req.description()));
-        m.setColorHex(Codes.blankToNull(req.colorHex()));
+        m.setName(name);
+        m.setMaterialTypeId(type.getId());
         m.setUnitCode(req.unitCode());
         m.setSupplierId(req.supplierId());
-        m.setNotes(Codes.blankToNull(req.notes()));
+        if (req.active() != null) m.setActive(req.active());
         if (!Objects.equals(m.getImageFileId(), req.imageFileId())) {
             files.unlink(m.getImageFileId());
             files.link(req.imageFileId(), StoredFile.Purpose.MATERIAL_IMAGE);
@@ -256,22 +232,26 @@ public class MaterialService {
         boolean costs = CurrentUser.has(Perms.COSTS_VIEW) || CurrentUser.has(Perms.PRICING_MANAGE);
         Map<Long, MaterialType> t = types.findAllById(list.stream().map(Material::getMaterialTypeId).collect(Collectors.toSet()))
                 .stream().collect(Collectors.toMap(MaterialType::getId, Function.identity()));
-        Map<Long, MaterialGrade> g = grades.findAllById(list.stream().map(Material::getGradeId).filter(Objects::nonNull).collect(Collectors.toSet()))
-                .stream().collect(Collectors.toMap(MaterialGrade::getId, Function.identity()));
         Map<Long, Supplier> s = suppliers.findAllById(list.stream().map(Material::getSupplierId).filter(Objects::nonNull).collect(Collectors.toSet()))
                 .stream().collect(Collectors.toMap(Supplier::getId, Function.identity()));
-        return list.stream().map(m -> new MaterialDto(m.getId(), m.getCode(), m.getName(), m.getMaterialTypeId(),
-                Optional.ofNullable(t.get(m.getMaterialTypeId())).map(MaterialType::getName).orElse(null),
-                m.getGradeId(), Optional.ofNullable(m.getGradeId()).map(g::get).map(MaterialGrade::getName).orElse(null),
-                m.getDescription(), m.getImageFileId() == null ? null : files.dto(m.getImageFileId()), m.getColorHex(),
-                m.getUnitCode(), costs ? m.getUnitPrice() : null, m.getCurrency(), m.getSupplierId(),
-                Optional.ofNullable(m.getSupplierId()).map(s::get).map(Supplier::getTradeName).orElse(null),
-                m.isActive(), m.getNotes(), m.getUpdatedAt(), m.getVersion())).toList();
-    }
-
-    static GradeDto toGradeDto(MaterialGrade g) {
-        return new GradeDto(g.getId(), g.getMaterialTypeId(), g.getName(), g.getCode(), g.getDescription(), g.getSortOrder(),
-                g.isActive(), g.getVersion());
+        Map<Long, PricingModel.MaterialResult> eff = pricing.effectivePrices(list);
+        Map<Long, Long> usage = new HashMap<>();
+        if (!list.isEmpty()) {
+            jdbc.query("select material_id, count(distinct product_id) from product_materials where material_id = any(?) group by material_id",
+                    rs -> { usage.put(rs.getLong(1), rs.getLong(2)); }, (Object) list.stream().map(Material::getId).toArray(Long[]::new));
+        }
+        return list.stream().map(m -> {
+            PricingModel.MaterialResult e = eff.get(m.getId());
+            boolean pending = e == null || e.pending();
+            String status = !m.isActive() ? "INACTIVE" : pending ? "PENDING" : "CONFIRMED";
+            return new MaterialDto(m.getId(), m.getName(), m.getMaterialTypeId(),
+                    Optional.ofNullable(t.get(m.getMaterialTypeId())).map(MaterialType::getName).orElse(null),
+                    m.getImageFileId() == null ? null : files.dto(m.getImageFileId()), m.getUnitCode(),
+                    costs ? m.getUnitPrice() : null, costs && !pending ? e.unitPrice() : null, costs && e != null ? e.ruleDescription() : null,
+                    status, m.getCurrency(), m.getSupplierId(),
+                    Optional.ofNullable(m.getSupplierId()).map(s::get).map(Supplier::getTradeName).orElse(null),
+                    m.isActive(), usage.getOrDefault(m.getId(), 0L), m.getUpdatedAt(), m.getVersion());
+        }).toList();
     }
 
     private static void checkVersion(Long current, Long expected) {

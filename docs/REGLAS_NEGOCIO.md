@@ -67,6 +67,6 @@ stateDiagram-v2
 
 ## Códigos
 
-- Base: `PREFIJO-NNN` (ej. `SOF-001`), sugerido por categoría; se pueden conservar los códigos originales de BÁRBARO.
+- Base: `PREFIJO-NNN` (ej. `SOF-001`), sugerido por categoría; se pueden conservar los códigos originales de Barbaro.
 - Configuración: `BASE-TAMAÑO-OPCIÓN…` en el orden configurado de características (`SOF-001-3P-NOG-PRE`).
 - Si cambia la nomenclatura, los documentos históricos conservan el código con el que se emitieron.

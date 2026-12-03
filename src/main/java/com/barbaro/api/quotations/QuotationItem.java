@@ -66,4 +66,6 @@ public class QuotationItem {
     private BigDecimal totalCost;
     @Column(name = "pricing_snapshot")
     private String pricingSnapshot;
+    @jakarta.persistence.Embedded
+    private com.barbaro.api.documents.LineSnapshot snapshot = new com.barbaro.api.documents.LineSnapshot();
 }

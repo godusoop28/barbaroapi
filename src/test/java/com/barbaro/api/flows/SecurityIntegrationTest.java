@@ -69,13 +69,14 @@ class SecurityIntegrationTest extends IntegrationTest {
         MvcResult r = mvc.perform(get("/api/v1/products/" + data.productId).header("Authorization", "Bearer " + ventas))
                 .andExpect(status().isOk()).andReturn();
         JsonNode p = mapper.readTree(r.getResponse().getContentAsString());
-        assertThat(p.has("baseCost")).isFalse();
-        assertThat(p.get("components")).isEmpty();
+        assertThat(p.get("pricing").path("totalCost").isMissingNode() || p.get("pricing").get("totalCost").isNull()).isTrue();
+        assertThat(p.get("materials").get(0).path("unitPrice").isMissingNode() || p.get("materials").get(0).get("unitPrice").isNull()).isTrue();
+        assertThat(p.get("pricing").get("unitPrice").decimalValue()).isEqualByComparingTo("38475.00");
         assertThat(p.get("costsVisible").asBoolean()).isFalse();
         // Finanzas sí ve costos
         String fin = token("finanzas@test.local");
         r = mvc.perform(get("/api/v1/products/" + data.productId).header("Authorization", "Bearer " + fin)).andReturn();
-        assertThat(mapper.readTree(r.getResponse().getContentAsString()).get("baseCost").decimalValue()).isEqualByComparingTo("20000");
+        assertThat(mapper.readTree(r.getResponse().getContentAsString()).get("pricing").get("totalCost").decimalValue()).isEqualByComparingTo("25650");
     }
 
     @Test

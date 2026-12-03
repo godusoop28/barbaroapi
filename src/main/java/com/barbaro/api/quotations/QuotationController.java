@@ -24,9 +24,9 @@ import static com.barbaro.api.quotations.QuotationDtos.*;
 @Tag(name = "Cotizaciones")
 public class QuotationController {
     private final QuotationService service;
-    private final QuotationPdfService pdf;
+    private final com.barbaro.api.documents.DocumentPdfService pdf;
 
-    public QuotationController(QuotationService service, QuotationPdfService pdf) {
+    public QuotationController(QuotationService service, com.barbaro.api.documents.DocumentPdfService pdf) {
         this.service = service;
         this.pdf = pdf;
     }
@@ -101,23 +101,30 @@ public class QuotationController {
     }
 
     @PostMapping("/{id}/convert-to-order")
-    @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("hasAuthority('QUOTATIONS_ACCEPT')")
-    @Operation(summary = "Convertir una cotización aceptada en pedido (una sola vez)")
+    @Operation(summary = "CONVERTIR EN PEDIDO: realiza las transiciones necesarias y crea el pedido una sola vez (idempotente)")
     public ConvertResult convert(@PathVariable Long id) {
         return service.convertToOrder(id);
+    }
+
+    @PutMapping("/{id}/pdf-options")
+    @PreAuthorize("hasAuthority('QUOTATIONS_VIEW')")
+    @Operation(summary = "Guardar los elementos visibles del PDF de la cotización")
+    public QuotationDetail pdfOptions(@PathVariable Long id, @RequestBody com.barbaro.api.documents.PdfOptions options) {
+        return service.updatePdfOptions(id, options);
+    }
+
+    @PostMapping("/{id}/pdf-preview")
+    @PreAuthorize("hasAuthority('QUOTATIONS_VIEW')")
+    @Operation(summary = "Vista previa del PDF con opciones sin guardarlas")
+    public ResponseEntity<byte[]> pdfPreview(@PathVariable Long id, @RequestBody com.barbaro.api.documents.PdfOptions options) {
+        return com.barbaro.api.documents.DocumentPdfService.response(pdf.quotation(id, options), false);
     }
 
     @GetMapping("/{id}/pdf")
     @PreAuthorize("hasAuthority('QUOTATIONS_VIEW')")
     @Operation(summary = "Descargar la cotización en PDF (sin información de costos)")
     public ResponseEntity<byte[]> pdf(@PathVariable Long id, @RequestParam(defaultValue = "true") boolean download) {
-        QuotationPdfService.Pdf file = pdf.generate(id);
-        return ResponseEntity.ok()
-                .contentType(MediaType.APPLICATION_PDF)
-                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.builder(download ? "attachment" : "inline")
-                        .filename(file.fileName()).build().toString())
-                .cacheControl(CacheControl.noStore())
-                .body(file.content());
+        return com.barbaro.api.documents.DocumentPdfService.response(pdf.quotation(id, null), download);
     }
 }

@@ -18,9 +18,18 @@ import java.util.List;
 @Tag(name = "Anticipos y pagos")
 public class PaymentController {
     private final PaymentService service;
+    private final CustomerLedgerService ledger;
 
-    public PaymentController(PaymentService service) {
+    public PaymentController(PaymentService service, CustomerLedgerService ledger) {
         this.service = service;
+        this.ledger = ledger;
+    }
+
+    @GetMapping("/customer-ledger")
+    @PreAuthorize("hasAuthority('CUSTOMER_PAYMENTS_VIEW')")
+    @io.swagger.v3.oas.annotations.Operation(summary = "Anticipos y pagos: anticipo pagado, saldo e historial con acumulados por pedido")
+    public CustomerLedgerService.Ledger ledger(@RequestParam(required = false) Long customerId) {
+        return ledger.ledger(customerId);
     }
 
     @GetMapping("/receivables")

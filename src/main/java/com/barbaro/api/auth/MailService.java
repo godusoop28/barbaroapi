@@ -34,11 +34,11 @@ public class MailService {
         SimpleMailMessage msg = new SimpleMailMessage();
         msg.setFrom(props.mail().from());
         msg.setTo(to);
-        msg.setSubject("BÁRBARO Interiorismo — Restablecer contraseña");
+        msg.setSubject("Barbaro Interiorismo — Restablecer contraseña");
         msg.setText("""
                 Hola %s,
 
-                Recibimos una solicitud para restablecer tu contraseña del sistema administrativo de BÁRBARO.
+                Recibimos una solicitud para restablecer tu contraseña del sistema administrativo de Barbaro.
                 Abre el siguiente enlace (válido por 30 minutos y de un solo uso):
 
                 %s

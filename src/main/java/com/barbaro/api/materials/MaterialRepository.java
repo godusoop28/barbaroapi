@@ -6,24 +6,25 @@ import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
-import java.util.Optional;
-
 public interface MaterialRepository extends JpaRepository<Material, Long> {
-
-    Optional<Material> findByCode(String code);
 
     @Query("""
             select m from Material m
-            where (:q is null or lower(m.name) like :q escape '\\' or lower(m.code) like :q escape '\\')
+            where (:q is null or lower(m.name) like :q escape '\\')
               and (:typeId is null or m.materialTypeId = :typeId)
-              and (:gradeId is null or m.gradeId = :gradeId)
               and (:supplierId is null or m.supplierId = :supplierId)
               and (:active is null or m.active = :active)
+              and (:onlyPending = false or m.unitPrice is null)
+              and (:onlyPriced = false or m.unitPrice is not null)
             """)
-    Page<Material> search(@Param("q") String q, @Param("typeId") Long typeId, @Param("gradeId") Long gradeId,
-                          @Param("supplierId") Long supplierId, @Param("active") Boolean active, Pageable pageable);
+    Page<Material> search(@Param("q") String q, @Param("typeId") Long typeId, @Param("supplierId") Long supplierId,
+                          @Param("active") Boolean active, @Param("onlyPending") boolean onlyPending, @Param("onlyPriced") boolean onlyPriced,
+                          Pageable pageable);
 
     long countByMaterialTypeId(Long typeId);
 
-    long countByGradeId(Long gradeId);
+    boolean existsByMaterialTypeIdAndNameIgnoreCase(Long typeId, String name);
+
+    @Query("select count(m) > 0 from Material m where m.materialTypeId = :typeId and lower(m.name) = lower(:name) and m.id <> :id")
+    boolean existsOther(@Param("typeId") Long typeId, @Param("name") String name, @Param("id") Long id);
 }

@@ -108,8 +108,6 @@ app:
     admin-name: ${BOOTSTRAP_ADMIN_NAME:Administrador}
   demo:
     enabled: false
-  imports:
-    max-rows: 5000
   # ACCESO DIRECTO TEMPORAL: con QUICK_ACCESS_ENABLED=true cualquiera con la URL entra como este usuario.
   quick-access:
     enabled: ${QUICK_ACCESS_ENABLED:false}

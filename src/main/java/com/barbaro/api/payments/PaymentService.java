@@ -116,7 +116,7 @@ public class PaymentService {
         BigDecimal amount = Money.money(req.amount());
         BigDecimal paidBefore = Money.money(customerPayments.sumValid(orderId));
         BigDecimal balance = BalanceCalculator.balance(o.getTotal(), paidBefore);
-        if (amount.compareTo(balance) > 0 && !settings.entity().isAllowCustomerCredit()) {
+        if (amount.compareTo(balance) > 0) {
             throw ApiException.field("amount", "El importe ($" + amount.toPlainString() + ") supera el saldo pendiente ($"
                     + balance.toPlainString() + "). No se permiten pagos mayores al saldo.");
         }

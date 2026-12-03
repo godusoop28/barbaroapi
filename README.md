@@ -1,4 +1,4 @@
-# barbaroapi — API del sistema administrativo de BÁRBARO Interiorismo
+# barbaroapi — API del sistema administrativo de Barbaro Interiorismo
 
 API REST independiente (Java 21 · Spring Boot 3.5 · Spring Security + JWT · JPA/Hibernate · Flyway · PostgreSQL · PDFBox · Apache POI · Cloudinary).
 Todas las rutas están bajo `/api/v1`. Documentación OpenAPI en `/swagger-ui.html` (habilitada en desarrollo; en producción sólo con `SWAGGER_ENABLED=true`).

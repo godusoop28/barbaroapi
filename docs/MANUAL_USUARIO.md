@@ -1,4 +1,4 @@
-# Manual de usuario — Sistema administrativo BÁRBARO
+# Manual de usuario — Sistema administrativo Barbaro
 
 ## Entrar al sistema
 1. Abre la dirección del sistema y escribe tu correo y contraseña.

@@ -1,9 +1,9 @@
 package com.barbaro.api.support;
 
-import com.barbaro.api.attributes.AttributeService;
 import com.barbaro.api.categories.CategoryRepository;
 import com.barbaro.api.customers.CustomerService;
 import com.barbaro.api.materials.MaterialService;
+import com.barbaro.api.materials.MaterialTypeRepository;
 import com.barbaro.api.pricing.PricingDtos;
 import com.barbaro.api.pricing.PricingModel;
 import com.barbaro.api.pricing.PricingService;
@@ -27,8 +27,10 @@ import java.math.BigDecimal;
 import java.util.*;
 
 /**
- * Datos de prueba ILUSTRATIVOS (reproducen el caso del documento: sofá 3 plazas, costo $20,000,
- * nogal +15 %, tela premium +$350/m × 11 m, flete $1,000 y embalaje $500 incluidos, incremento 50 %).
+ * Datos de prueba ILUSTRATIVOS (no son costos de Barbaro). Sofá SOF-001-3P de 300 cm con composición:
+ * nogal $6,000 (+15 %), 11 m de tela premium a $400 (+$350/m) y carpintería $9,000 (fija);
+ * flete $1,000 y embalaje $500 incluidos; incremento sobre costo 50 %.
+ * Materiales 24,150 + 1,500 = 25,650 → precio 38,475.
  */
 @Component
 public class TestData {
@@ -39,7 +41,7 @@ public class TestData {
     private final PasswordEncoder encoder;
     private final CategoryRepository categories;
     private final MaterialService materials;
-    private final AttributeService attributes;
+    private final MaterialTypeRepository types;
     private final ProductService products;
     private final PricingService pricing;
     private final CustomerService customers;
@@ -48,17 +50,17 @@ public class TestData {
     private final TransactionTemplate tx;
 
     public Long adminId, ventasId, finanzasId, operacionesId;
-    public Long productId, size3p, size2p, attrWood, attrFabric, optEncino, optNogal, optStd, optPremium, matStd, customerId;
+    public Long productId, simpleProductId, matWood, matFabric, matCarp, customerId;
 
     public TestData(UserRepository users, RoleRepository roles, PasswordEncoder encoder, CategoryRepository categories,
-                    MaterialService materials, AttributeService attributes, ProductService products, PricingService pricing,
+                    MaterialService materials, MaterialTypeRepository types, ProductService products, PricingService pricing,
                     CustomerService customers, QuotationService quotations, CompanySettingsRepository settings, TransactionTemplate tx) {
         this.users = users;
         this.roles = roles;
         this.encoder = encoder;
         this.categories = categories;
         this.materials = materials;
-        this.attributes = attributes;
+        this.types = types;
         this.products = products;
         this.pricing = pricing;
         this.customers = customers;
@@ -80,46 +82,39 @@ public class TestData {
         s.setMaxDiscountPercent(new BigDecimal("20"));
         settings.save(s);
 
-        Long tWood = materials.createType(new MaterialService.TypeRequest("Madera", "MAD", "UND", null, 1, true, null)).id();
-        Long tFab = materials.createType(new MaterialService.TypeRequest("Tapicería", "TAP", "ML", null, 2, true, null)).id();
-        Long gPre = materials.createGrade(tFab, new MaterialService.GradeRequest("Premium", "PRE", null, 2, true, null)).id();
-        matStd = materials.create(new MaterialService.MaterialRequest("TEL-STD", "Tela estándar", tFab, null, null, null, null, "ML",
-                new BigDecimal("400"), null, null, null)).id();
-        attrWood = attributes.create(new AttributeService.AttributeRequest("Madera", "MAD", null, tWood, true, true, 1, null)).id();
-        attrFabric = attributes.create(new AttributeService.AttributeRequest("Tapicería", "TAP", null, tFab, true, true, 2, null)).id();
-        optEncino = attributes.createOption(attrWood, new AttributeService.OptionRequest("Encino", "ENC", null, null, null, null, 1, true, null)).id();
-        optNogal = attributes.createOption(attrWood, new AttributeService.OptionRequest("Nogal", "NOG", null, null, null, null, 2, true, null)).id();
-        optStd = attributes.createOption(attrFabric, new AttributeService.OptionRequest("Estándar", "STD", matStd, null, null, null, 1, true, null)).id();
-        optPremium = attributes.createOption(attrFabric, new AttributeService.OptionRequest("Premium", "PRE", null, gPre, null, null, 2, true, null)).id();
+        Long tWood = types.findByNameIgnoreCase("Madera").orElseThrow().getId();
+        Long tFab = types.findByNameIgnoreCase("Tela premium").orElseThrow().getId();
+        Long tCarp = types.findByNameIgnoreCase("Carpintería").orElseThrow().getId();
+        matWood = materials.create(new MaterialService.MaterialRequest("Nogal prueba", tWood, "PZA", new BigDecimal("6000"), null, null, true, null)).id();
+        matFabric = materials.create(new MaterialService.MaterialRequest("Tela premium prueba", tFab, "ML", new BigDecimal("400"), null, null, true, null)).id();
+        matCarp = materials.create(new MaterialService.MaterialRequest("Carpintería prueba", tCarp, "SRV", new BigDecimal("9000"), null, null, true, null)).id();
+        rule("Nogal +15%", matWood, PricingModel.RuleType.PERCENTAGE, PricingModel.BaseType.MATERIAL_UNIT_PRICE, "15");
+        rule("Premium $350/m", matFabric, PricingModel.RuleType.PER_UNIT, PricingModel.BaseType.CONSUMED_QUANTITY, "350");
 
         Long cat = categories.findByCode("SOF").orElseThrow().getId();
-        productId = products.create(new ProductDtos.ProductRequest("Sofá Prueba", null, cat, "Sofá de prueba", null, 30, null, "cm",
-                null, null, null, null, null, null, "COST_PLUS", new BigDecimal("20000"), null, null, null,
-                new BigDecimal("500"), "IN_COST", new BigDecimal("1000"), "IN_COST", BigDecimal.ZERO, null, null)).id();
-        var d = products.replaceSizes(productId, new ProductDtos.SizesRequest(List.of(
-                new ProductDtos.SizeItem(null, "2P", "Dos plazas", new BigDecimal("16000"), null, null, null, null, null, null, true),
-                new ProductDtos.SizeItem(null, "3P", "Tres plazas", new BigDecimal("20000"), null, null, null, null, null, null, true))));
-        size2p = d.sizes().get(0).id();
-        size3p = d.sizes().get(1).id();
-        products.replaceAttributes(productId, new ProductDtos.AttributesRequest(List.of(
-                new ProductDtos.AttributeItem(attrWood, true, optEncino, List.of(new ProductDtos.AllowedOptionItem(optEncino, true), new ProductDtos.AllowedOptionItem(optNogal, true))),
-                new ProductDtos.AttributeItem(attrFabric, true, optStd, List.of(new ProductDtos.AllowedOptionItem(optStd, true), new ProductDtos.AllowedOptionItem(optPremium, true))))));
-        products.replaceConsumptions(productId, new ProductDtos.ConsumptionsRequest(List.of(
-                new ProductDtos.ConsumptionItem(size3p, attrFabric, new BigDecimal("11"), "ML", true, optStd, null),
-                new ProductDtos.ConsumptionItem(size2p, attrFabric, new BigDecimal("8"), "ML", true, optStd, null))));
-        rule("Encino", PricingModel.TargetType.OPTION, optEncino, null, PricingModel.RuleType.NO_CHANGE, null, "0", null);
-        rule("Nogal +15%", PricingModel.TargetType.OPTION, optNogal, null, PricingModel.RuleType.PERCENTAGE, PricingModel.BaseType.BASE_COST, "15", null);
-        rule("Premium $350/m", PricingModel.TargetType.GRADE, null, gPre, PricingModel.RuleType.PER_UNIT, null, "350", "ML");
+        productId = products.create(product("SOF-001-3P", cat, "300", true, List.of(
+                new ProductDtos.MaterialItem(matWood, BigDecimal.ONE, PricingModel.Scaling.LINEAR),
+                new ProductDtos.MaterialItem(matFabric, new BigDecimal("11"), PricingModel.Scaling.LINEAR),
+                new ProductDtos.MaterialItem(matCarp, BigDecimal.ONE, PricingModel.Scaling.FIXED)))).id();
+        Long sac = categories.findByCode("SAC").orElseThrow().getId();
+        simpleProductId = products.create(product("SAC-001", sac, "80", false, List.of(
+                new ProductDtos.MaterialItem(matFabric, new BigDecimal("4"), PricingModel.Scaling.LINEAR)))).id();
 
-        customerId = customers.create(new CustomerService.CustomerRequest("Cliente", "Prueba", null, null, "3312345678", null,
+        customerId = customers.create(new CustomerService.CustomerRequest("Cliente", "Prueba", null, null, "3312345678",
                 "cliente@prueba.local", null, null, null, null, null, null, null, null, null)).id();
         SecurityContextHolder.clearContext();
     }
 
-    private void rule(String name, PricingModel.TargetType tt, Long option, Long grade, PricingModel.RuleType type,
-                      PricingModel.BaseType base, String value, String unit) {
-        pricing.createRule(new PricingDtos.RuleRequest(name, null, tt, option, null, grade, null, null, type, base, null,
-                new BigDecimal(value), unit, 100, false, true, null));
+    private void rule(String name, Long material, PricingModel.RuleType type, PricingModel.BaseType base, String value) {
+        pricing.createRule(new PricingDtos.RuleRequest(name, null, material, null, type, base, new BigDecimal(value), null, true, null));
+    }
+
+    private static ProductDtos.ProductRequest product(String code, Long cat, String length, boolean custom, List<ProductDtos.MaterialItem> mats) {
+        return new ProductDtos.ProductRequest(code, cat, true, 8, 10, com.barbaro.api.products.Product.TimeUnit.WEEKS, null, "cm",
+                new BigDecimal(length), new BigDecimal("100"), new BigDecimal("80"), null, null, null, null,
+                custom ? new BigDecimal("500") : null, "IN_COST", custom ? new BigDecimal("1000") : null, "IN_COST",
+                custom, custom ? PricingModel.Dimension.LENGTH : null, PricingModel.AdjustmentMethod.PROPORTIONAL,
+                PricingModel.ReferenceSource.MATERIALS, null, null, null, mats, null);
     }
 
     private Long user(String email, String name, String role) {
@@ -148,19 +143,22 @@ public class TestData {
         });
     }
 
-    /** Partida del caso ilustrativo: 3 plazas, nogal, premium. */
+    /** Partida del caso ilustrativo: sofá de 300 cm a medida original. */
     public QuotationDtos.ItemRequest illustrativeItem(int qty, BigDecimal discountPercent) {
-        return new QuotationDtos.ItemRequest(null, productId, size3p, List.of(
-                new PricingDtos.SelectionRequest(attrWood, optNogal), new PricingDtos.SelectionRequest(attrFabric, optPremium)),
-                qty, discountPercent == null ? null : "PERCENT", discountPercent, null);
+        return new QuotationDtos.ItemRequest(null, productId, qty, discountPercent == null ? null : "PERCENT", discountPercent, null, null);
+    }
+
+    /** Sofá con medida personalizada (largo solicitado en la unidad indicada). */
+    public QuotationDtos.ItemRequest customItem(String unit, String length) {
+        return new QuotationDtos.ItemRequest(null, productId, 1, null, null,
+                new PricingDtos.CustomDimensionsRequest(unit, new BigDecimal(length), null, null, null), null);
     }
 
     public QuotationDtos.ItemRequest simpleItem() {
-        return new QuotationDtos.ItemRequest(null, productId, size2p, List.of(
-                new PricingDtos.SelectionRequest(attrWood, optEncino), new PricingDtos.SelectionRequest(attrFabric, optStd)), 1, null, null, null);
+        return new QuotationDtos.ItemRequest(null, simpleProductId, 1, null, null, null, null);
     }
 
     public QuotationDtos.QuotationDetail draft(List<QuotationDtos.ItemRequest> items) {
-        return quotations.create(new QuotationDtos.QuotationRequest(customerId, null, null, null, null, null, null, null, null, null, items, null));
+        return quotations.create(new QuotationDtos.QuotationRequest(customerId, null, null, null, true, null, null, null, items, null));
     }
 }

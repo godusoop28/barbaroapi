@@ -2,7 +2,7 @@
 
 ```mermaid
 flowchart LR
-  U[Navegador<br/>equipo BÁRBARO] -- HTTPS mismo origen --> V[barbaroweb<br/>Next.js 16 en Vercel]
+  U[Navegador<br/>equipo Barbaro] -- HTTPS mismo origen --> V[barbaroweb<br/>Next.js 16 en Vercel]
   V -- Route Handlers BFF<br/>Bearer JWT --> A[barbaroapi<br/>Spring Boot 3.5 en Render]
   A -- JDBC red interna --> D[(PostgreSQL 16<br/>Render barbarodb)]
   A -- API firmada --> C[(Cloudinary<br/>imágenes públicas / comprobantes autenticados)]

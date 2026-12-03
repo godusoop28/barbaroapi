@@ -8,7 +8,7 @@ Repositorio: `github.com/godusoop28/barbaroweb`.
 | Variable | Valor | Notas |
 |---|---|---|
 | `API_BASE_URL` | `https://barbaroapi.onrender.com` (o el dominio asignado) | **Privada** (sin `NEXT_PUBLIC_`); nunca localhost |
-| `NEXT_PUBLIC_APP_NAME` | `BÁRBARO Interiorismo` | |
+| `NEXT_PUBLIC_APP_NAME` | `Barbaro Interiorismo` | |
 | `NEXT_PUBLIC_APP_URL` | `https://<proyecto>.vercel.app` | |
 
 3. Desplegar. Después, en Render, poner esa URL en `FRONTEND_URL` y `ALLOWED_ORIGINS` de `barbaroapi`.

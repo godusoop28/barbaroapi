@@ -1,4 +1,4 @@
-# Información pendiente de BÁRBARO
+# Información pendiente de Barbaro
 
 El sistema es configurable: estos datos se capturan desde la interfaz (o por importación Excel) sin cambios de código. **No se habilitó ningún cálculo comercial con valores inventados**: en producción la estrategia de ganancia inicia vacía y los textos de condiciones están marcados “pendiente de validar”.
 
@@ -6,7 +6,7 @@ El sistema es configurable: estos datos se capturan desde la interfaz (o por imp
 |---|---|---|---|
 | 1 | Catálogo completo de muebles | Productos / Importación | Pendiente |
 | 2 | Fotografías reales | Producto → Fotografías | Pendiente |
-| 3 | Códigos actuales de BÁRBARO | Producto → Código base / Importación | Pendiente (se conservan tal cual) |
+| 3 | Códigos actuales de Barbaro | Producto → Código base / Importación | Pendiente (se conservan tal cual) |
 | 4 | Medidas por modelo y tamaño | Producto → Medidas / Tamaños | Pendiente |
 | 5 | Tipos de madera definitivos | Materiales / Características | Pendiente |
 | 6 | Incrementos por madera (y si aplican al costo total o a la madera) | Reglas de precios (+ desglose de costos) | Pendiente |

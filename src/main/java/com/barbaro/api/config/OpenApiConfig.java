@@ -16,7 +16,7 @@ public class OpenApiConfig {
     @Bean
     public OpenAPI barbaroOpenApi() {
         return new OpenAPI()
-                .info(new Info().title("BÁRBARO Interiorismo — API administrativa")
+                .info(new Info().title("Barbaro Interiorismo — API administrativa")
                         .version("v1")
                         .description("API REST del sistema administrativo interno. Todas las rutas están bajo /api/v1."))
                 .components(new Components().addSecuritySchemes("bearer",

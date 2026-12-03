@@ -64,4 +64,4 @@ Cada partida guarda nombre, código, opciones, medidas, imagen, precio, costo y 
 
 ## Valores pendientes
 
-Los porcentajes, precios por metro, consumos, costos y estrategia de ganancia **reales** deben proporcionarlos BÁRBARO (ver [PENDIENTES_CLIENTE.md](PENDIENTES_CLIENTE.md)). En producción la estrategia de ganancia inicia **vacía**: los productos “a partir del costo” no se pueden cotizar hasta definirla.
+Los porcentajes, precios por metro, consumos, costos y estrategia de ganancia **reales** deben proporcionarlos Barbaro (ver [PENDIENTES_CLIENTE.md](PENDIENTES_CLIENTE.md)). En producción la estrategia de ganancia inicia **vacía**: los productos “a partir del costo” no se pueden cotizar hasta definirla.

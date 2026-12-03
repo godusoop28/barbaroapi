@@ -16,7 +16,6 @@ public final class Perms {
     public static final String PRODUCTS_UPDATE = "PRODUCTS_UPDATE";
     public static final String PRODUCTS_ARCHIVE = "PRODUCTS_ARCHIVE";
     public static final String MATERIALS_MANAGE = "MATERIALS_MANAGE";
-    public static final String ATTRIBUTES_MANAGE = "ATTRIBUTES_MANAGE";
     public static final String PRICING_VIEW = "PRICING_VIEW";
     public static final String PRICING_MANAGE = "PRICING_MANAGE";
     public static final String COSTS_VIEW = "COSTS_VIEW";
@@ -37,6 +36,5 @@ public final class Perms {
     public static final String PAYMENTS_VOID = "PAYMENTS_VOID";
     public static final String PROFITS_VIEW = "PROFITS_VIEW";
     public static final String SETTINGS_MANAGE = "SETTINGS_MANAGE";
-    public static final String IMPORTS_MANAGE = "IMPORTS_MANAGE";
     public static final String AUDIT_VIEW = "AUDIT_VIEW";
 }

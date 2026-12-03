@@ -1,37 +1,45 @@
 package com.barbaro.api.products;
 
 import com.barbaro.api.common.TimestampedEntity;
+import com.barbaro.api.pricing.PricingModel;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
 
 import java.math.BigDecimal;
 
-/** Modelo base de mueble. Las combinaciones de características NO se registran como productos. */
+/**
+ * Producto del catálogo identificado por su código (ej. SOF-001-3P). Su costo de fabricación se calcula
+ * con la composición de materiales (product_materials). Columnas históricas conservadas sin uso activo:
+ * name, description, commercial_description, depth, manufacturing_days, pricing_mode, base_cost,
+ * fixed_price, special_cost (se exponen como referencia histórica cuando corresponde).
+ */
 @Entity
 @Table(name = "products")
 @Getter
 @Setter
 public class Product extends TimestampedEntity {
-    public enum PricingMode { COST_PLUS, FIXED_PRICE }
     public enum ChargeMode { IN_COST, SEPARATE_CHARGE, ABSORBED }
+    public enum TimeUnit { DAYS, WEEKS, MONTHS }
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
     @Column(name = "base_code", nullable = false)
     private String baseCode;
-    @Column(nullable = false)
+    /** Histórico: nombre comercial anterior (ya no se captura). */
     private String name;
     @Column(name = "category_id", nullable = false)
     private Long categoryId;
-    private String description;
-    @Column(name = "commercial_description")
-    private String commercialDescription;
     @Column(nullable = false)
     private boolean active = true;
-    @Column(name = "manufacturing_days")
-    private Integer manufacturingDays;
+    @Column(name = "manufacturing_time_value")
+    private Integer manufacturingTimeValue;
+    @Column(name = "manufacturing_time_max")
+    private Integer manufacturingTimeMax;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "manufacturing_time_unit")
+    private TimeUnit manufacturingTimeUnit;
     @Column(name = "internal_notes")
     private String internalNotes;
     @Column(name = "dimension_unit", nullable = false)
@@ -39,17 +47,15 @@ public class Product extends TimestampedEntity {
     private BigDecimal length;
     private BigDecimal width;
     private BigDecimal height;
-    private BigDecimal depth;
     private BigDecimal diameter;
     @Column(name = "special_dimensions")
     private String specialDimensions;
-    @Enumerated(EnumType.STRING)
-    @Column(name = "pricing_mode", nullable = false)
-    private PricingMode pricingMode = PricingMode.COST_PLUS;
-    @Column(name = "base_cost")
-    private BigDecimal baseCost;
-    @Column(name = "fixed_price")
-    private BigDecimal fixedPrice;
+    /** Histórico: costo base manual anterior (referencia, no se usa en cálculos). */
+    @Column(name = "base_cost", updatable = false, insertable = false)
+    private BigDecimal legacyBaseCost;
+    /** Histórico: precio comercial fijo anterior (referencia, no se usa en cálculos). */
+    @Column(name = "fixed_price", updatable = false, insertable = false)
+    private BigDecimal legacyFixedPrice;
     @Column(name = "markup_strategy")
     private String markupStrategy;
     @Column(name = "markup_percent")
@@ -64,10 +70,24 @@ public class Product extends TimestampedEntity {
     @Enumerated(EnumType.STRING)
     @Column(name = "freight_mode", nullable = false)
     private ChargeMode freightMode = ChargeMode.IN_COST;
-    @Column(name = "special_cost", nullable = false)
-    private BigDecimal specialCost = BigDecimal.ZERO;
-    @Column(name = "special_cost_notes")
-    private String specialCostNotes;
+    // ---- Medidas personalizadas (regla de tres)
+    @Column(name = "custom_dimensions_enabled", nullable = false)
+    private boolean customDimensionsEnabled;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "reference_dimension")
+    private PricingModel.Dimension referenceDimension;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "adjustment_method", nullable = false)
+    private PricingModel.AdjustmentMethod adjustmentMethod = PricingModel.AdjustmentMethod.PROPORTIONAL;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "reference_cost_source", nullable = false)
+    private PricingModel.ReferenceSource referenceCostSource = PricingModel.ReferenceSource.MATERIALS;
+    @Column(name = "supplier_reference_cost")
+    private BigDecimal supplierReferenceCost;
+    @Column(name = "custom_min_measure")
+    private BigDecimal customMinMeasure;
+    @Column(name = "custom_max_measure")
+    private BigDecimal customMaxMeasure;
     @Column(name = "created_by")
     private Long createdBy;
     @Column(name = "updated_by")

@@ -22,10 +22,32 @@ import static com.barbaro.api.orders.OrderDtos.*;
 public class OrderController {
     private final OrderService service;
     private final PaymentService payments;
+    private final com.barbaro.api.documents.DocumentPdfService pdf;
 
-    public OrderController(OrderService service, PaymentService payments) {
+    public OrderController(OrderService service, PaymentService payments, com.barbaro.api.documents.DocumentPdfService pdf) {
         this.service = service;
         this.payments = payments;
+        this.pdf = pdf;
+    }
+
+    @PutMapping("/{id}/pdf-options")
+    @PreAuthorize("hasAuthority('ORDERS_VIEW')")
+    @Operation(summary = "Guardar los elementos visibles del PDF del pedido")
+    public OrderDetail pdfOptions(@PathVariable Long id, @RequestBody com.barbaro.api.documents.PdfOptions options) {
+        return service.updatePdfOptions(id, options);
+    }
+
+    @GetMapping("/{id}/pdf")
+    @PreAuthorize("hasAuthority('ORDERS_VIEW')")
+    @Operation(summary = "PDF del pedido con pagado y saldo (sin costos)")
+    public org.springframework.http.ResponseEntity<byte[]> pdf(@PathVariable Long id, @RequestParam(defaultValue = "true") boolean download) {
+        return com.barbaro.api.documents.DocumentPdfService.response(pdf.order(id, null), download);
+    }
+
+    @PostMapping("/{id}/pdf-preview")
+    @PreAuthorize("hasAuthority('ORDERS_VIEW')")
+    public org.springframework.http.ResponseEntity<byte[]> pdfPreview(@PathVariable Long id, @RequestBody com.barbaro.api.documents.PdfOptions options) {
+        return com.barbaro.api.documents.DocumentPdfService.response(pdf.order(id, options), false);
     }
 
     @GetMapping

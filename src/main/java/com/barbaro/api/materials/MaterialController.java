@@ -27,7 +27,7 @@ public class MaterialController {
 
     @GetMapping("/material-types")
     @PreAuthorize("hasAnyAuthority('PRODUCTS_VIEW','MATERIALS_MANAGE')")
-    @Operation(summary = "Tipos de material con sus rangos comerciales")
+    @Operation(summary = "Tipos de material (Madera, Tela estándar, Tela premium, Piel...)")
     public List<TypeDto> types() {
         return service.listTypes();
     }
@@ -45,28 +45,14 @@ public class MaterialController {
         return service.updateType(id, req);
     }
 
-    @PostMapping("/material-types/{id}/grades")
-    @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasAuthority('MATERIALS_MANAGE')")
-    @Operation(summary = "Agregar rango comercial (ej. Premium) a un tipo de material")
-    public GradeDto createGrade(@PathVariable Long id, @Valid @RequestBody GradeRequest req) {
-        return service.createGrade(id, req);
-    }
-
-    @PatchMapping("/material-grades/{id}")
-    @PreAuthorize("hasAuthority('MATERIALS_MANAGE')")
-    public GradeDto updateGrade(@PathVariable Long id, @Valid @RequestBody GradeRequest req) {
-        return service.updateGrade(id, req);
-    }
-
     @GetMapping("/materials")
     @PreAuthorize("hasAnyAuthority('PRODUCTS_VIEW','MATERIALS_MANAGE')")
-    @Operation(summary = "Listar materiales (el precio sólo se incluye con permiso de costos)")
+    @Operation(summary = "Listar materiales (precios sólo con permiso de costos)")
     public PageResponse<MaterialDto> list(@RequestParam(required = false) String q, @RequestParam(required = false) Long typeId,
-                                          @RequestParam(required = false) Long gradeId, @RequestParam(required = false) Long supplierId,
-                                          @RequestParam(required = false) Boolean active, @RequestParam(required = false) Integer page,
+                                          @RequestParam(required = false) Long supplierId, @RequestParam(required = false) Boolean active,
+                                          @RequestParam(required = false) Boolean pending, @RequestParam(required = false) Integer page,
                                           @RequestParam(required = false) Integer size, @RequestParam(required = false) String sort) {
-        return service.list(q, typeId, gradeId, supplierId, active, page, size, sort);
+        return service.list(q, typeId, supplierId, active, pending, page, size, sort);
     }
 
     @PostMapping("/materials")

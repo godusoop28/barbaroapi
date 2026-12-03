@@ -1,6 +1,16 @@
 # Seguimiento del desarrollo
 
-Última actualización: 1 dic 2026.
+Última actualización: 3 dic 2026.
+
+## Segunda iteración (3 dic 2026)
+- Productos identificados por código, con checklist de materiales (`product_materials`), tiempo de fabricación (valor, máximo y unidad) y medidas largo/ancho/alto/diámetro.
+- Medidas personalizadas por regla de tres: método A (proporcional) o B (por componentes); costo de referencia de materiales **o** del proveedor, nunca ambos.
+- Materiales con precio pendiente (nunca $0), 10 tipos, unidades PZA/ML/M2/JGO/SRV; una regla por material con base explícita.
+- Cotizaciones con IVA por interruptor, sin flete manual, alta rápida de cliente (sólo WhatsApp), CONVERTIR EN PEDIDO idempotente → VER PEDIDO, opciones de PDF con vista previa.
+- PDF de cotización y de pedido separados, con lista blanca de campos (nunca costos).
+- Pagos: 2 indicadores, filtro por cliente, historial con acumulado, REGISTRAR ABONO, sin sobrepagos, correcciones sólo por anulación.
+- Retirados: características/variantes e importación. Migración única nueva: V9.
+- Evidencia: API 64 pruebas (incluye 20 del motor y casos de regla de tres); web: typecheck, lint, build y 18 pruebas E2E contra la API local con datos de demostración.
 
 | Etapa | Estado | Evidencia |
 |---|---|---|
@@ -13,7 +23,7 @@
 | 7. Producción (pruebas, Docker, Render, Vercel, documentación, builds) | ✅ con notas | Builds OK; Docker no disponible localmente; blueprint en plan gratuito |
 
 ## Pendientes técnicos / mejoras sugeridas
-- Afinar el diseño del PDF con el documento de referencia original de BÁRBARO cuando esté disponible.
+- Afinar el diseño del PDF con el documento de referencia original de Barbaro cuando esté disponible.
 - Configurar Cloudinary y SMTP en Render.
 - Migrar a planes de pago de Render antes de operar con datos reales (la base gratuita vence y no tiene respaldos).
 - Pruebas de carga no realizadas (volumen esperado bajo).

@@ -96,6 +96,10 @@ public class Quotation extends TimestampedEntity {
     private Instant cancelledAt;
     @Column(name = "status_reason")
     private String statusReason;
+    @Column(name = "apply_tax", nullable = false)
+    private boolean applyTax = true;
+    @Column(name = "pdf_options")
+    private String pdfOptions;
     @Column(name = "created_by")
     private Long createdBy;
 }
