@@ -8,3 +8,6 @@ uploads/
 .vscode/
 *.iml
 .DS_Store
+
+# Reportes de ejecuciones locales de la carga del catálogo
+data/catalog/reports/

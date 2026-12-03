@@ -8,3 +8,4 @@ uploads/
 !.env.example
 *.log
 .git/
+data/catalog/reports/

@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.List;
 
 public interface StoredFileRepository extends JpaRepository<StoredFile, Long> {
+    java.util.Optional<StoredFile> findFirstByStorageKeyOrStorageKeyEndingWith(String key, String suffix);
 
     @Query("select f from StoredFile f where f.linked = false and f.createdAt < :limit")
     List<StoredFile> findOrphans(@Param("limit") Instant limit);

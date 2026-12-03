@@ -31,3 +31,18 @@
 ## Repositorios
 - API: https://github.com/godusoop28/barbaroapi
 - Web: https://github.com/godusoop28/barbaroweb
+
+## Carga inicial de datos reales del catálogo (3 dic 2026)
+
+- Extracción determinista del «CATÁLOGO BARBARO CON PRECIOS.pdf» (175 páginas) con `scripts/extract-catalog.py`:
+  236 productos/presentaciones, 196 precios publicados como referencia, 93 materiales, 162 fotografías de producto y
+  80 muestras de material recortadas del PDF (verificadas visualmente).
+- `scripts/validate-catalog.py`: 2,251 comprobaciones sin errores (incluye las tablas revisadas de sofás, módulos, sillones y bancas).
+- Migración V10 (sólo crea tablas): `catalog_product_sources`, `catalog_price_references`, `catalog_product_materials`,
+  `catalog_material_sources`, `catalog_seed_runs`. Los precios publicados nunca se usan como costo.
+- Comando interno `CatalogSeedRunner` / `CatalogSeedService`: transaccional, idempotente, simulación por omisión,
+  confirmación obligatoria para carga real; no modifica registros existentes. Endpoint de lectura
+  `GET /api/v1/products/{id}/catalog-source`.
+- Probado: 3 pruebas de integración (simulación, carga real + segunda ejecución, catálogo completo) y carga real sobre la
+  base local de desarrollo. **No se ha ejecutado en Render ni se han subido imágenes a Cloudinary.**
+- Instrucciones: `docs/CARGA_CATALOGO.md`. Pendientes: `PENDIENTES_CATALOGO_BARBARO.md`.

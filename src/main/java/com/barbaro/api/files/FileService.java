@@ -91,6 +91,35 @@ public class FileService {
         LocalDate d = LocalDate.now();
         String key = purpose.name().toLowerCase(Locale.ROOT) + "/" + d.getYear() + "/" + String.format("%02d", d.getMonthValue())
                 + "/" + UUID.randomUUID() + "." + (ext.equals("jpeg") ? "jpg" : ext);
+        return toDto(persist(bytes, key, safeName, detected, w, h, purpose, visibility));
+    }
+
+    /**
+     * Imagen con clave determinista (carga interna del catálogo, ej. "products/sof-001.jpg" →
+     * Cloudinary "barbaro/products/sof-001"). Si ya existe un registro con esa clave se reutiliza,
+     * por lo que volver a ejecutar la carga no duplica archivos.
+     */
+    @Transactional
+    public FileDto storeCatalogImage(byte[] bytes, String key, StoredFile.Purpose purpose) {
+        String keyNoExt = key.contains(".") ? key.substring(0, key.lastIndexOf('.')) : key;
+        var existing = repo.findFirstByStorageKeyOrStorageKeyEndingWith(key, "/" + keyNoExt);
+        if (existing.isPresent()) return toDto(existing.get());
+        if (bytes.length == 0 || bytes.length > props.storage().maxImageBytes()) throw ApiException.field("file", "Tamaño de imagen no válido: " + key);
+        String detected = detectContentType(bytes);
+        if (detected == null || !detected.startsWith("image/")) throw ApiException.field("file", "El archivo no es una imagen válida: " + key);
+        Integer w = null, h = null;
+        try {
+            BufferedImage img = ImageIO.read(new ByteArrayInputStream(bytes));
+            if (img != null) { w = img.getWidth(); h = img.getHeight(); }
+        } catch (IOException e) {
+            throw ApiException.field("file", "La imagen está dañada: " + key);
+        }
+        String name = key.substring(key.lastIndexOf('/') + 1);
+        return toDto(persist(bytes, key, name, detected, w, h, purpose, StoredFile.Visibility.PUBLIC));
+    }
+
+    private StoredFile persist(byte[] bytes, String key, String safeName, String detected, Integer w, Integer h,
+                               StoredFile.Purpose purpose, StoredFile.Visibility visibility) {
         FileStorage.StoredObject obj = storage.store(bytes, key, detected, visibility);
 
         StoredFile f = new StoredFile();
@@ -107,8 +136,7 @@ public class FileService {
         f.setLinked(false);
         f.setCreatedBy(CurrentUser.id());
         f.setCreatedAt(Instant.now());
-        repo.save(f);
-        return toDto(f);
+        return repo.save(f);
     }
 
     /** Marca un archivo como usado por una entidad; valida que su propósito sea el esperado. */

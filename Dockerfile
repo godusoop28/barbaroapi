@@ -14,6 +14,8 @@ FROM eclipse-temurin:21-jre
 WORKDIR /app
 RUN groupadd --system app && useradd --system --gid app --home /app app
 COPY --from=build --chown=app:app /app/app.jar /app/app.jar
+# Catálogo real (JSON + fotografías) para la carga controlada; sólo se usa si se activa BARBARO_CATALOG_SEED_ENABLED.
+COPY --chown=app:app data/catalog/ /app/catalog/
 USER app
 ENV SPRING_PROFILES_ACTIVE=prod \
     PORT=8080 \
