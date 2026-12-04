@@ -108,6 +108,30 @@ class CatalogSeedIntegrationTest extends IntegrationTest {
     }
 
     @Test
+    void laterLoadWithImagesAddsMissingPhotosOnlyToSeededRecords() {
+        int existingImages = count("select count(*) from product_images pi join products p on p.id = pi.product_id where p.base_code = 'SOF-001-3P'");
+        CatalogSeedService.Report noImages = seed.run(DIR, false, CatalogSeedService.Batch.FIRST, false);
+        assertThat(noImages.status).isEqualTo("OK");
+        assertThat(count("select count(*) from stored_files")).isZero();
+
+        CatalogSeedService.Report withImages = seed.run(DIR, false, CatalogSeedService.Batch.FIRST, true);
+        assertThat(withImages.status).isEqualTo("OK");
+        assertThat(withImages.errors).isEmpty();
+        assertThat(withImages.count("products", "created")).isZero();
+        assertThat(withImages.count("product_images", "linked_existing")).isPositive();
+        assertThat(withImages.count("materials", "image_linked_existing")).isPositive();
+        assertThat(count("select count(*) from product_images pi join products p on p.id = pi.product_id where p.base_code = 'SOF-001-2P'")).isEqualTo(1);
+        // El producto que existía antes de la carga no recibe fotografías
+        assertThat(count("select count(*) from product_images pi join products p on p.id = pi.product_id where p.base_code = 'SOF-001-3P'")).isEqualTo(existingImages);
+        assertThat(count("select count(*) from stored_files where not linked")).isZero();
+
+        int files = count("select count(*) from stored_files");
+        CatalogSeedService.Report again = seed.run(DIR, false, CatalogSeedService.Batch.FIRST, true);
+        assertThat(again.count("product_images", "linked_existing")).isZero();
+        assertThat(count("select count(*) from stored_files")).isEqualTo(files);
+    }
+
+    @Test
     void fullCatalogLoadsEveryExtractedProduct() {
         CatalogSeedService.Report rep = seed.run(DIR, false, CatalogSeedService.Batch.ALL, false);
         assertThat(rep.status).isEqualTo("OK");
