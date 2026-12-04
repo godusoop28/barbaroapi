@@ -226,12 +226,21 @@ public class DemoDataSeeder implements ApplicationRunner {
         images(ban, "Banca", 4);
     }
 
+    private static final Map<String, String> DEMO_CARPENTER = Map.of("ENC", "1800", "NOG", "2600", "CARP", "1500");
+
     private Long product(String cat, String code, int time, Integer timeMax, String length, String width, String height, String diameter,
                          boolean custom, String freightMode, String freight, Map<String, String> composition) {
         Long catId = categories.findByCode(cat).orElseThrow().getId();
         List<ProductDtos.MaterialItem> comp = new ArrayList<>();
-        composition.forEach((k, q) -> comp.add(new ProductDtos.MaterialItem(mats.get(k), new BigDecimal(q),
-                k.equals("TAPI") || k.equals("CARP") || k.equals("HERR") ? Scaling.FIXED : Scaling.LINEAR)));
+        // Madera y carpintería: precio del carpintero por mueble (ilustrativo); el resto, cantidad × precio.
+        composition.forEach((k, q) -> {
+            boolean perProduct = Set.of("ENC", "NOG", "CARP").contains(k);
+            BigDecimal carpenter = perProduct ? new BigDecimal(q).multiply(new BigDecimal(DEMO_CARPENTER.get(k))) : null;
+            comp.add(new ProductDtos.MaterialItem(mats.get(k), perProduct ? null : new BigDecimal(q),
+                    k.equals("TAPI") || k.equals("CARP") || k.equals("HERR") ? Scaling.FIXED : Scaling.LINEAR,
+                    perProduct ? com.barbaro.api.pricing.PricingModel.CostBasis.PER_PRODUCT : com.barbaro.api.pricing.PricingModel.CostBasis.PER_UNIT,
+                    carpenter));
+        });
         var p = products.create(new ProductDtos.ProductRequest(code, catId, true, time, timeMax, com.barbaro.api.products.Product.TimeUnit.WEEKS,
                 "Producto de demostración con composición ilustrativa.", "cm", bd(length), bd(width), bd(height), bd(diameter), null,
                 null, null, new BigDecimal("400"), "IN_COST", new BigDecimal(freight), freightMode,

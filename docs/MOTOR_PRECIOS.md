@@ -13,6 +13,21 @@ Implementación: `barbaroapi/src/main/java/com/barbaro/api/pricing/PricingEngine
 | **Estrategia de ganancia** | Incremento sobre costo o margen sobre venta (global o por producto) |
 | **Precio especial** | Precio o costo autorizado para una configuración exacta |
 
+## Madera y carpintería: precio del carpintero por mueble
+
+La madera (y el servicio de carpintería) **no** se costea por cantidad × precio unitario ni por pieza. El carpintero da
+un precio por cada mueble, y ese precio varía según el mueble. Por eso:
+
+- El tipo de material tiene `cost_basis`: `PER_PRODUCT` para Madera y Carpintería, `PER_UNIT` para los demás.
+- En la composición de cada producto, el material `PER_PRODUCT` guarda `product_cost` (precio del carpintero para ese
+  mueble) y no lleva cantidad. Vacío = **pendiente** (nunca $0): el producto queda «pendiente de configuración de costos».
+- El importe es exactamente ese precio. No se le aplican reglas por unidad ni el precio por unidad del material.
+- Medidas personalizadas: con el método A (proporcional) se ajusta el costo total; con el método B (por componentes) el
+  precio del carpintero se escala con el factor del material (lineal o superficie) y no cambia si es «fijo».
+- Sólo quien tiene `PRICING_MANAGE` captura o modifica el precio del carpintero; para los demás se conserva.
+- Las composiciones capturadas antes por cantidad se conservaron (nota V11 en `migration_notes`) y pueden cambiarse a
+  «Precio del carpintero» desde Editar → Materiales.
+
 ## Tipos de regla
 
 | Tipo | Cálculo |

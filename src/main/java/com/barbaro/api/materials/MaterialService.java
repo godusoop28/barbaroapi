@@ -38,19 +38,22 @@ public class MaterialService {
     private final JdbcTemplate jdbc;
 
     // ---------------------------------------------------------------- DTOs
+    /** costBasis PER_PRODUCT: sus materiales se costean con el precio del carpintero por mueble. */
     public record TypeDto(Long id, String name, String code, String defaultUnit, int sortOrder, boolean active, long materialCount,
-                          Long version) {}
+                          PricingModel.CostBasis costBasis, Long version) {}
 
     public record TypeRequest(@NotBlank(message = "Escribe el nombre.") @Size(max = 80) String name,
-                              @Size(max = 10) String code, String defaultUnit, Integer sortOrder, Boolean active, Long version) {}
+                              @Size(max = 10) String code, String defaultUnit, Integer sortOrder, Boolean active,
+                              PricingModel.CostBasis costBasis, Long version) {}
 
     /**
-     * priceStatus: CONFIRMED (precio capturado o definido por regla), PENDING (sin precio: no es cero) o INACTIVE.
+     * priceStatus: CONFIRMED (precio capturado o definido por regla), PENDING (sin precio: no es cero), INACTIVE o
+     * PER_PRODUCT (madera/carpintería: el carpintero da el precio en cada mueble; no requiere precio por unidad).
      * unitPrice, effectiveUnitPrice y ruleSummary sólo se incluyen con COSTS_VIEW o PRICING_MANAGE.
      */
     public record MaterialDto(Long id, String name, Long materialTypeId, String materialTypeName, FileService.FileDto image,
                               String unitCode, BigDecimal unitPrice, BigDecimal effectiveUnitPrice, String ruleSummary,
-                              String priceStatus, String currency, Long supplierId, String supplierName, boolean active,
+                              String priceStatus, PricingModel.CostBasis costBasis, String currency, Long supplierId, String supplierName, boolean active,
                               long productsCount, Instant updatedAt, Long version) {}
 
     public record MaterialRequest(@NotBlank(message = "Escribe el nombre del material.") @Size(max = 150) String name,
@@ -83,7 +86,7 @@ public class MaterialService {
                 rs -> { counts.put(rs.getLong(1), rs.getLong(2)); });
         return types.findAllByOrderBySortOrderAscNameAsc().stream()
                 .map(t -> new TypeDto(t.getId(), t.getName(), t.getCode(), t.getDefaultUnit(), t.getSortOrder(), t.isActive(),
-                        counts.getOrDefault(t.getId(), 0L), t.getVersion()))
+                        counts.getOrDefault(t.getId(), 0L), t.getCostBasis(), t.getVersion()))
                 .toList();
     }
 
@@ -123,6 +126,7 @@ public class MaterialService {
         t.setName(req.name().trim());
         t.setCode(code);
         t.setDefaultUnit(Codes.blankToNull(req.defaultUnit()));
+        if (req.costBasis() != null) t.setCostBasis(req.costBasis());
         if (req.sortOrder() != null) t.setSortOrder(req.sortOrder());
         if (req.active() != null) t.setActive(req.active());
     }
@@ -243,12 +247,15 @@ public class MaterialService {
         return list.stream().map(m -> {
             PricingModel.MaterialResult e = eff.get(m.getId());
             boolean pending = e == null || e.pending();
-            String status = !m.isActive() ? "INACTIVE" : pending ? "PENDING" : "CONFIRMED";
+            PricingModel.CostBasis basis = Optional.ofNullable(t.get(m.getMaterialTypeId())).map(MaterialType::getCostBasis)
+                    .orElse(PricingModel.CostBasis.PER_UNIT);
+            String status = !m.isActive() ? "INACTIVE" : basis == PricingModel.CostBasis.PER_PRODUCT ? "PER_PRODUCT"
+                    : pending ? "PENDING" : "CONFIRMED";
             return new MaterialDto(m.getId(), m.getName(), m.getMaterialTypeId(),
                     Optional.ofNullable(t.get(m.getMaterialTypeId())).map(MaterialType::getName).orElse(null),
                     m.getImageFileId() == null ? null : files.dto(m.getImageFileId()), m.getUnitCode(),
                     costs ? m.getUnitPrice() : null, costs && !pending ? e.unitPrice() : null, costs && e != null ? e.ruleDescription() : null,
-                    status, m.getCurrency(), m.getSupplierId(),
+                    status, basis, m.getCurrency(), m.getSupplierId(),
                     Optional.ofNullable(m.getSupplierId()).map(s::get).map(Supplier::getTradeName).orElse(null),
                     m.isActive(), usage.getOrDefault(m.getId(), 0L), m.getUpdatedAt(), m.getVersion());
         }).toList();

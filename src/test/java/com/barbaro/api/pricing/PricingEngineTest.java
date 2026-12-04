@@ -45,6 +45,42 @@ class PricingEngineTest {
         return new CustomRequest(unit, bd(value), null, null, null);
     }
 
+    private static MaterialLine carpenter(long id, String cost, Scaling scaling) {
+        // El precio por unidad del material (si existiera) y las reglas no intervienen
+        return new MaterialLine(id, "Nogal", "Madera", "PZA", "PZA", null, scaling, bd("999"), true,
+                rule(RuleType.PERCENTAGE, BaseType.MATERIAL_UNIT_PRICE, "15", null, null), CostBasis.PER_PRODUCT, bd(cost));
+    }
+
+    // ------------------------------------------------------------------ precio del carpintero por mueble
+
+    @Test
+    void carpenterPricePerProductIsUsedAsIsWithoutQuantity() {
+        var r = run(product("m", "2", null), List.of(carpenter(1, "12000", Scaling.LINEAR), line(2, "ML", "8", "400", Scaling.LINEAR, null)), null);
+        assertThat(r.valid()).isTrue();
+        assertThat(r.materials().get(0).amount()).isEqualByComparingTo("12000");
+        assertThat(r.materials().get(0).costBasis()).isEqualTo(CostBasis.PER_PRODUCT);
+        assertThat(r.materialsCost()).isEqualByComparingTo("15200"); // 12000 + 8 × 400
+        assertThat(r.steps()).anyMatch(s -> "Nogal".equals(s.label()) && s.detail().contains("carpintero"));
+    }
+
+    @Test
+    void missingCarpenterPriceIsPendingNotZero() {
+        var r = run(product("m", "2", null), List.of(carpenter(1, null, Scaling.LINEAR)), null);
+        assertThat(r.valid()).isFalse();
+        assertThat(r.errors()).extracting(Issue::code).containsExactly("PRODUCT_COST_PENDING");
+        assertThat(r.materials().get(0).pending()).isTrue();
+        assertThat(r.materials().get(0).amount()).isNull();
+    }
+
+    @Test
+    void carpenterPriceScalesOnlyWithComponentMethodAndItsScaling() {
+        var p = product("m", "2", materials(AdjustmentMethod.BY_COMPONENTS));
+        var linear = run(p, List.of(carpenter(1, "10000", Scaling.LINEAR)), length("m", "2.4"));
+        assertThat(linear.custom().adjustedCost()).isEqualByComparingTo("12000");
+        var fixed = run(p, List.of(carpenter(1, "10000", Scaling.FIXED)), length("m", "2.4"));
+        assertThat(fixed.custom().adjustedCost()).isEqualByComparingTo("10000");
+    }
+
     // ------------------------------------------------------------------ regla de tres
 
     @Test

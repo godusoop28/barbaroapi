@@ -22,9 +22,10 @@ public final class ProductDtos {
 
     public record SupplierLinkDto(Long supplierId, String supplierName, BigDecimal cost, Integer leadTimeDays, String notes) {}
 
-    /** unitPrice/amount/ruleSummary sólo con COSTS_VIEW. */
+    /** unitPrice/amount/ruleSummary/productCost sólo con COSTS_VIEW. costBasis PER_PRODUCT: precio del carpintero por mueble. */
     public record ProductMaterialDto(Long id, Long materialId, String name, Long materialTypeId, String materialTypeName,
                                      String unitCode, BigDecimal quantity, PricingModel.Scaling scaling, boolean materialActive,
+                                     PricingModel.CostBasis costBasis, BigDecimal productCost,
                                      String priceStatus, BigDecimal unitPrice, BigDecimal amount, String ruleSummary,
                                      FileService.FileDto image) {}
 
@@ -50,11 +51,23 @@ public final class ProductDtos {
                                 PricingSummary pricing, List<String> setupWarnings, LegacyReference legacy, boolean costsVisible,
                                 Instant createdAt, Instant updatedAt, String createdByName, String updatedByName, Long version) {}
 
+    /**
+     * costBasis: PER_UNIT (cantidad × precio del material) o PER_PRODUCT (precio del carpintero por este mueble).
+     * Si se omite, se usa el del tipo de material. quantity sólo aplica a PER_UNIT; productCost sólo a PER_PRODUCT
+     * (vacío = pendiente).
+     */
     public record MaterialItem(@NotNull(message = "Selecciona el material.") Long materialId,
-                               @NotNull(message = "Indica la cantidad utilizada.")
                                @DecimalMin(value = "0.0001", message = "La cantidad debe ser mayor a cero.")
                                @Digits(integer = 8, fraction = 4, message = "Usa máximo cuatro decimales.") BigDecimal quantity,
-                               PricingModel.Scaling scaling) {}
+                               PricingModel.Scaling scaling,
+                               PricingModel.CostBasis costBasis,
+                               @DecimalMin(value = "0", message = "El precio del carpintero no puede ser negativo.")
+                               @Digits(integer = 10, fraction = 2, message = "Usa máximo dos decimales.") BigDecimal productCost) {
+        /** Material por cantidad × precio unitario. */
+        public MaterialItem(Long materialId, BigDecimal quantity, PricingModel.Scaling scaling) {
+            this(materialId, quantity, scaling, PricingModel.CostBasis.PER_UNIT, null);
+        }
+    }
 
     public record ProductRequest(
             @Size(max = 40) String baseCode,

@@ -21,8 +21,14 @@ public class ProductMaterial {
     private Long productId;
     @Column(name = "material_id", nullable = false)
     private Long materialId;
-    @Column(nullable = false)
+    /** Sólo para PER_UNIT. En PER_PRODUCT queda vacía: el carpintero da un precio por mueble. */
     private BigDecimal quantity;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "cost_basis", nullable = false)
+    private PricingModel.CostBasis costBasis = PricingModel.CostBasis.PER_UNIT;
+    /** Precio del carpintero por este mueble (PER_PRODUCT). null = pendiente. */
+    @Column(name = "product_cost")
+    private BigDecimal productCost;
     @Column(name = "unit_code", nullable = false)
     private String unitCode;
     @Enumerated(EnumType.STRING)

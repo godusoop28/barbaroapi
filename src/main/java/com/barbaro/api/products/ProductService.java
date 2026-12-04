@@ -262,6 +262,8 @@ public class ProductService {
         Map<Long, ProductMaterial> byMaterial = current.stream().collect(Collectors.toMap(ProductMaterial::getMaterialId, Function.identity()));
         Map<Long, Material> mats = materials.findAllById(items.stream().map(MaterialItem::materialId).collect(Collectors.toSet()))
                 .stream().collect(Collectors.toMap(Material::getId, Function.identity()));
+        Map<Long, PricingModel.CostBasis> typeBasis = materialTypes.findAll().stream()
+                .collect(Collectors.toMap(MaterialType::getId, MaterialType::getCostBasis));
         Set<Long> seen = new HashSet<>();
         List<ProductMaterial> result = new ArrayList<>();
         int order = 1;
@@ -270,6 +272,13 @@ public class ProductService {
             if (!seen.add(it.materialId())) throw ApiException.field("materials", "Un material está repetido en la composición.");
             Material m = mats.get(it.materialId());
             if (m == null) throw ApiException.field("materials", "Un material seleccionado no existe.");
+            PricingModel.CostBasis basis = it.costBasis() != null ? it.costBasis()
+                    : typeBasis.getOrDefault(m.getMaterialTypeId(), PricingModel.CostBasis.PER_UNIT);
+            BigDecimal qty = basis == PricingModel.CostBasis.PER_PRODUCT ? null : it.quantity();
+            BigDecimal productCost = basis == PricingModel.CostBasis.PER_PRODUCT ? it.productCost() : null;
+            if (basis == PricingModel.CostBasis.PER_UNIT && qty == null) {
+                throw ApiException.field("materials", "Indica la cantidad utilizada de «" + m.getName() + "».");
+            }
             ProductMaterial pm = byMaterial.get(m.getId());
             if (pm == null) {
                 if (!m.isActive()) throw ApiException.field("materials", "El material «" + m.getName() + "» está inactivo.");
@@ -277,10 +286,16 @@ public class ProductService {
                 pm.setProductId(p.getId());
                 pm.setMaterialId(m.getId());
                 changed = true;
-            } else if (pm.getQuantity().compareTo(it.quantity()) != 0 || pm.getScaling() != scaling(it) || !m.getUnitCode().equals(pm.getUnitCode())) {
+            } else if (!sameAmount(pm.getQuantity(), qty) || pm.getScaling() != scaling(it) || !m.getUnitCode().equals(pm.getUnitCode())
+                    || pm.getCostBasis() != basis
+                    || CurrentUser.has(Perms.PRICING_MANAGE) && !sameAmount(pm.getProductCost(), productCost)) {
                 changed = true;
             }
-            pm.setQuantity(it.quantity());
+            pm.setQuantity(qty);
+            pm.setCostBasis(basis);
+            // El precio del carpintero es un costo: sólo PRICING_MANAGE lo modifica; para otros usuarios se conserva.
+            if (CurrentUser.has(Perms.PRICING_MANAGE)) pm.setProductCost(productCost);
+            else if (basis != PricingModel.CostBasis.PER_PRODUCT) pm.setProductCost(null);
             pm.setUnitCode(m.getUnitCode());
             pm.setScaling(scaling(it));
             pm.setSortOrder(order++);
@@ -294,6 +309,10 @@ public class ProductService {
         composition.saveAll(result);
         composition.flush();
         return "composición de " + result.size() + (result.size() == 1 ? " material" : " materiales");
+    }
+
+    private static boolean sameAmount(BigDecimal a, BigDecimal b) {
+        return a == null ? b == null : b != null && a.compareTo(b) == 0;
     }
 
     private static PricingModel.Scaling scaling(MaterialItem it) {
@@ -443,6 +462,8 @@ public class ProductService {
             n.setProductId(p.getId());
             n.setMaterialId(s.getMaterialId());
             n.setQuantity(s.getQuantity());
+            n.setCostBasis(s.getCostBasis());
+            n.setProductCost(s.getProductCost());
             n.setUnitCode(s.getUnitCode());
             n.setScaling(s.getScaling());
             n.setSortOrder(s.getSortOrder());
@@ -508,7 +529,7 @@ public class ProductService {
             boolean pending = a == null || a.pending();
             return new ProductMaterialDto(pm.getId(), pm.getMaterialId(), m == null ? null : m.getName(), m == null ? null : m.getMaterialTypeId(),
                     m == null ? null : typeNames.get(m.getMaterialTypeId()), pm.getUnitCode(), pm.getQuantity(), pm.getScaling(),
-                    m != null && m.isActive(), m != null && !m.isActive() ? "INACTIVE" : pending ? "PENDING" : "CONFIRMED",
+                    m != null && m.isActive(), pm.getCostBasis(), costs ? pm.getProductCost() : null, m != null && !m.isActive() ? "INACTIVE" : pending ? "PENDING" : "CONFIRMED",
                     costs && !pending ? a.unitPrice() : null, costs && !pending ? a.amount() : null, costs && a != null ? a.ruleDescription() : null,
                     m == null || m.getImageFileId() == null ? null : files.dto(m.getImageFileId()));
         }).toList();

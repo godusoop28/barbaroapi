@@ -87,6 +87,10 @@ public class PricingEngine {
         if (!supplierSource || custom == null || custom.method() == AdjustmentMethod.BY_COMPONENTS) {
             for (MaterialResult m : shownMaterials) {
                 if (m.pending()) continue;
+                if (m.costBasis() == CostBasis.PER_PRODUCT) {
+                    steps.add(new Step("COST", m.name(), m.ruleDescription(), Money.money(m.amount())));
+                    continue;
+                }
                 steps.add(new Step("COST", m.name(), qtyText(m.quantity()) + " " + m.unitCode() + " × $" + Money.money(m.unitPrice()).toPlainString()
                         + (m.ruleDescription() == null ? "" : " · " + m.ruleDescription()), Money.money(m.amount())));
             }
@@ -199,6 +203,7 @@ public class PricingEngine {
         };
         qty = qty.setScale(Money.INTERNAL_SCALE, RoundingMode.HALF_UP);
         String label = "«" + l.name() + "»" + (l.typeName() == null ? "" : " (" + l.typeName() + ")");
+        if (l.costBasis() == CostBasis.PER_PRODUCT) return perProduct(l, scaling, linear, area, issues, label);
         if (qty0.signum() <= 0) {
             issues.add(new Issue("INVALID_QUANTITY", "La cantidad del material " + label + " debe ser mayor a cero.", l.materialId()));
             return pending(l, qty0, qty, scaling);
@@ -263,13 +268,41 @@ public class PricingEngine {
         }
     }
 
+    /**
+     * Precio por mueble que da el carpintero: es el importe completo del material en este producto.
+     * No se multiplica por cantidad ni se le aplican reglas por unidad. Con medidas especiales por componentes
+     * se escala con el factor del material (lineal o de superficie); FIXED lo deja igual.
+     */
+    private static MaterialResult perProduct(MaterialLine l, Scaling scaling, BigDecimal linear, BigDecimal area, List<Issue> issues, String label) {
+        BigDecimal one = BigDecimal.ONE;
+        if (!l.materialActive()) {
+            issues.add(new Issue("MATERIAL_INACTIVE", "El material " + label + " está inactivo. Reactívalo o quítalo de la composición.", l.materialId()));
+            return new MaterialResult(l.materialId(), l.name(), l.typeName(), null, one, one, scaling, null, null, null, true, CostBasis.PER_PRODUCT);
+        }
+        if (l.productCost() == null || l.productCost().signum() < 0) {
+            issues.add(new Issue("PRODUCT_COST_PENDING", "Falta el precio del carpintero para " + label + " en este mueble.", l.materialId()));
+            return new MaterialResult(l.materialId(), l.name(), l.typeName(), null, one, one, scaling, null, null, null, true, CostBasis.PER_PRODUCT);
+        }
+        BigDecimal factor = switch (scaling) {
+            case LINEAR -> linear;
+            case AREA -> area;
+            case FIXED -> one;
+        };
+        BigDecimal base = Money.internal(l.productCost());
+        BigDecimal amount = Money.internal(base.multiply(factor));
+        String desc = factor.compareTo(one) == 0 ? "Precio del carpintero por mueble"
+                : "Precio del carpintero por mueble × " + factor.setScale(4, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString();
+        return new MaterialResult(l.materialId(), l.name(), l.typeName(), null, one, factor.setScale(Money.INTERNAL_SCALE, RoundingMode.HALF_UP),
+                scaling, base, amount, desc, false, CostBasis.PER_PRODUCT);
+    }
+
     private static MaterialResult result(MaterialLine l, BigDecimal qty0, BigDecimal qty, Scaling s, BigDecimal unit, BigDecimal amount, String desc) {
         return new MaterialResult(l.materialId(), l.name(), l.typeName(), l.unitCode(), qty0, qty, s, Money.internal(unit),
-                Money.internal(amount), desc, false);
+                Money.internal(amount), desc, false, CostBasis.PER_UNIT);
     }
 
     private static MaterialResult pending(MaterialLine l, BigDecimal qty0, BigDecimal qty, Scaling s) {
-        return new MaterialResult(l.materialId(), l.name(), l.typeName(), l.unitCode(), qty0, qty, s, null, null, null, true);
+        return new MaterialResult(l.materialId(), l.name(), l.typeName(), l.unitCode(), qty0, qty, s, null, null, null, true, CostBasis.PER_UNIT);
     }
 
     private static MaterialResult missing(MaterialLine l, BigDecimal qty0, BigDecimal qty, Scaling s, List<Issue> issues, String msg) {

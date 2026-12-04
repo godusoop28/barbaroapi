@@ -53,9 +53,10 @@ public final class PricingDtos {
     // ---------------------------------------------------------------- vista previa de composición (ficha de producto)
 
     public record CompositionItem(@NotNull(message = "Selecciona el material.") Long materialId,
-                                  @NotNull(message = "Indica la cantidad.") @DecimalMin(value = "0.0001", message = "La cantidad debe ser mayor a cero.")
+                                  @DecimalMin(value = "0.0001", message = "La cantidad debe ser mayor a cero.")
                                   @Digits(integer = 8, fraction = 4, message = "Usa máximo cuatro decimales.") BigDecimal quantity,
-                                  Scaling scaling) {}
+                                  Scaling scaling, CostBasis costBasis,
+                                  @DecimalMin(value = "0", message = "El precio del carpintero no puede ser negativo.") BigDecimal productCost) {}
 
     public record CompositionPreviewRequest(Long productId,
                                             @NotNull @Valid List<CompositionItem> materials,

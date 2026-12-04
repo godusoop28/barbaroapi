@@ -147,7 +147,11 @@ public class PricingService {
             Material m = materials.findById(it.materialId()).orElseThrow(() -> ApiException.field("materials", "Un material no existe."));
             ProductMaterial pm = new ProductMaterial();
             pm.setMaterialId(m.getId());
-            pm.setQuantity(it.quantity());
+            CostBasis basis = it.costBasis() != null ? it.costBasis()
+                    : types.findById(m.getMaterialTypeId()).map(MaterialType::getCostBasis).orElse(CostBasis.PER_UNIT);
+            pm.setCostBasis(basis);
+            pm.setQuantity(basis == CostBasis.PER_PRODUCT ? null : it.quantity());
+            pm.setProductCost(basis == CostBasis.PER_PRODUCT ? it.productCost() : null);
             pm.setUnitCode(m.getUnitCode());
             pm.setScaling(it.scaling() == null ? Scaling.LINEAR : it.scaling());
             pm.setSortOrder(i++);
@@ -193,7 +197,8 @@ public class PricingService {
             if (m == null) continue;
             PricingRule r = ruleByMaterial.get(m.getId());
             out.add(new MaterialLine(m.getId(), m.getName(), typeNames.get(m.getMaterialTypeId()), pm.getUnitCode(), m.getUnitCode(),
-                    pm.getQuantity(), pm.getScaling(), m.getUnitPrice(), m.isActive(), r == null ? null : r.toData()));
+                    pm.getQuantity(), pm.getScaling(), m.getUnitPrice(), m.isActive(), r == null ? null : r.toData(),
+                    pm.getCostBasis(), pm.getProductCost()));
         }
         return out;
     }

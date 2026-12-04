@@ -57,3 +57,11 @@
 - Verificado en la base: 0 costos/precios fijos, 0 composiciones inventadas, 0 cotizaciones/pedidos/clientes creados.
 - Corrección: la búsqueda de condiciones reconoce títulos equivalentes («Fabricación y tiempo de entrega») para no duplicarlas.
 - Pendiente: subir fotografías (Cloudinary) y la siguiente tanda.
+
+## Precio del carpintero por mueble (4 dic 2026)
+
+- Indicación de Barbaro: la madera la cotiza el carpintero por mueble, no por pieza ni por cantidad, y varía según el mueble.
+- V11 (sólo agrega columnas): `material_types.cost_basis` (Madera y Carpintería = `PER_PRODUCT`) y
+  `product_materials.cost_basis` / `product_cost`. La cantidad ya no es obligatoria para esos materiales.
+- Motor: `PER_PRODUCT` usa el precio del carpintero tal cual (sin reglas por unidad); vacío = pendiente, nunca $0.
+- Pruebas: 3 nuevas del motor (70 en total, todas pasan); E2E 18/18; revisado en pantalla (Editar → Materiales).

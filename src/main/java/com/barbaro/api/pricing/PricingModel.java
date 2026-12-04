@@ -47,6 +47,14 @@ public final class PricingModel {
 
     public enum Dimension { LENGTH, WIDTH, HEIGHT, DIAMETER }
 
+    /**
+     * Cómo se costea un material dentro de un producto.
+     * PER_UNIT: cantidad × precio por unidad del material.
+     * PER_PRODUCT: precio que da el carpintero por ese mueble (madera, carpintería). No se calcula por pieza
+     * ni por cantidad y varía según el mueble.
+     */
+    public enum CostBasis { PER_UNIT, PER_PRODUCT }
+
     /** A: costo completo proporcional (regla de tres). B: por componentes escalables. Mutuamente excluyentes. */
     public enum AdjustmentMethod { PROPORTIONAL, BY_COMPONENTS }
 
@@ -77,7 +85,13 @@ public final class PricingModel {
     /** unitCode: unidad registrada en la composición; materialUnitCode: unidad actual del material. */
     public record MaterialLine(Long materialId, String name, String typeName, String unitCode, String materialUnitCode,
                                BigDecimal quantity, Scaling scaling, BigDecimal materialUnitPrice, boolean materialActive,
-                               RuleData rule) {}
+                               RuleData rule, CostBasis costBasis, BigDecimal productCost) {
+        public MaterialLine(Long materialId, String name, String typeName, String unitCode, String materialUnitCode,
+                            BigDecimal quantity, Scaling scaling, BigDecimal materialUnitPrice, boolean materialActive, RuleData rule) {
+            this(materialId, name, typeName, unitCode, materialUnitCode, quantity, scaling, materialUnitPrice, materialActive, rule,
+                    CostBasis.PER_UNIT, null);
+        }
+    }
 
     /** Medidas solicitadas por el cliente, en la unidad indicada (se convierten a la unidad del producto). */
     public record CustomRequest(String unit, BigDecimal length, BigDecimal width, BigDecimal height, BigDecimal diameter) {}
@@ -95,7 +109,7 @@ public final class PricingModel {
     /** Importe de un material (interno: sólo con permiso de costos). */
     public record MaterialResult(Long materialId, String name, String typeName, String unitCode, BigDecimal originalQuantity,
                                  BigDecimal quantity, Scaling scaling, BigDecimal unitPrice, BigDecimal amount,
-                                 String ruleDescription, boolean pending) {}
+                                 String ruleDescription, boolean pending, CostBasis costBasis) {}
 
     /** Resultado del ajuste por medidas personalizadas. Medidas en la unidad del producto. */
     public record CustomResult(Dimension referenceDimension, String unit, BigDecimal originalMeasure, BigDecimal requestedMeasure,

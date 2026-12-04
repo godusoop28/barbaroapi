@@ -24,4 +24,8 @@ public class MaterialType extends TimestampedEntity {
     private int sortOrder;
     @Column(nullable = false)
     private boolean active = true;
+    /** PER_PRODUCT: el costo lo da el carpintero por mueble (madera, carpintería). */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "cost_basis", nullable = false)
+    private com.barbaro.api.pricing.PricingModel.CostBasis costBasis = com.barbaro.api.pricing.PricingModel.CostBasis.PER_UNIT;
 }
