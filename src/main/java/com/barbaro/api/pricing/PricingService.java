@@ -14,6 +14,8 @@ import com.barbaro.api.materials.MaterialType;
 import com.barbaro.api.materials.MaterialTypeRepository;
 import com.barbaro.api.products.Dimensions;
 import com.barbaro.api.products.Product;
+import com.barbaro.api.products.ProductCostItem;
+import com.barbaro.api.products.ProductCostItemRepository;
 import com.barbaro.api.products.ProductMaterial;
 import com.barbaro.api.products.ProductMaterialRepository;
 import com.barbaro.api.products.ProductRepository;
@@ -21,6 +23,8 @@ import com.barbaro.api.security.CurrentUser;
 import com.barbaro.api.security.Perms;
 import com.barbaro.api.settings.CompanySettings;
 import com.barbaro.api.settings.SettingsService;
+import com.barbaro.api.suppliers.Supplier;
+import com.barbaro.api.suppliers.SupplierRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -51,10 +55,14 @@ public class PricingService {
     private final CategoryRepository categories;
     private final SettingsService settings;
     private final AuditService audit;
+    private final ProductCostItemRepository costItems;
+    private final SupplierRepository suppliers;
 
     public PricingService(PricingEngine engine, PricingRuleRepository rules, MaterialRepository materials, MaterialTypeRepository types,
                           ProductRepository products, ProductMaterialRepository composition, CategoryRepository categories,
-                          SettingsService settings, AuditService audit) {
+                          SettingsService settings, AuditService audit, ProductCostItemRepository costItems, SupplierRepository suppliers) {
+        this.costItems = costItems;
+        this.suppliers = suppliers;
         this.engine = engine;
         this.rules = rules;
         this.materials = materials;
@@ -68,37 +76,129 @@ public class PricingService {
 
     // =================================================================== cálculo
 
-    /** baseline: cálculo a medidas originales (sólo cuando se solicitaron medidas personalizadas). */
+    /** baseline: cálculo a medidas originales (sólo cuando se solicitaron medidas personalizadas o personalización). */
     public record Calculation(Product product, Category category, List<ProductMaterial> composition, PricingResult result,
-                              PricingResult baseline) {}
+                              PricingResult baseline, List<MaterialLine> lines, List<CostItemLine> items) {
+        public Calculation(Product product, Category category, List<ProductMaterial> composition, PricingResult result, PricingResult baseline) {
+            this(product, category, composition, result, baseline, List.of(), List.of());
+        }
+    }
 
     @Transactional(readOnly = true)
     public Calculation compute(CalculateRequest req) {
         Product p = products.findById(req.productId()).orElseThrow(() -> ApiException.notFound("El producto"));
         List<ProductMaterial> comp = composition.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
+        List<ProductCostItem> pci = costItems.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
         CompanySettings s = settings.entity();
         boolean applyTax = req.applyTax() == null || req.applyTax();
         int qty = req.quantity() == null ? 1 : req.quantity();
-        List<MaterialLine> lines = lines(p.getId(), comp);
+        LineOverrides ov = req.overrides() == null || req.overrides().isEmpty() ? null : req.overrides();
+        if (ov != null) checkOverridePermissions(ov);
+        List<MaterialLine> baseLines = lines(p.getId(), comp, pci);
+        List<CostItemLine> baseItems = itemLines(pci);
+        List<MaterialLine> lines = ov == null ? baseLines : applyMaterialOverrides(p.getId(), baseLines, ov.materials());
+        List<CostItemLine> items = ov == null ? baseItems : applyItemOverrides(baseItems, ov.costItems());
         CustomRequest custom = req.customDimensions() == null ? null : req.customDimensions().toModel();
-        PricingResult result = engine.calculate(new PricingInput(productData(p), lines, custom, strategy(s.getMarkupStrategy()),
-                s.getMarkupPercent(), applyTax, s.getTaxRate(), qty, req.discountType(), req.discountValue()));
-        PricingResult baseline = custom == null ? null : engine.calculate(new PricingInput(productData(p), lines, null,
-                strategy(s.getMarkupStrategy()), s.getMarkupPercent(), applyTax, s.getTaxRate(), 1, null, null));
+        PricingResult result = engine.calculate(new PricingInput(productData(p), lines, items, custom, strategy(s.getMarkupStrategy()),
+                s.getMarkupPercent(), applyTax, s.getTaxRate(), qty, req.discountType(), req.discountValue(),
+                ov == null ? null : ov.customPriceMode(), ov == null ? null : ov.specialUnitPrice()));
+        PricingResult baseline = custom == null && ov == null ? null : engine.calculate(new PricingInput(productData(p), baseLines, baseItems,
+                null, strategy(s.getMarkupStrategy()), s.getMarkupPercent(), applyTax, s.getTaxRate(), 1, null, null, null, null));
         if (!p.isActive()) {
             List<Issue> errs = new ArrayList<>(result.errors());
             errs.add(0, new Issue("PRODUCT_INACTIVE", "El producto " + p.getBaseCode() + " está inactivo.", null));
             result = withErrors(result, errs);
         }
-        return new Calculation(p, categories.findById(p.getCategoryId()).orElse(null), comp, result, baseline);
+        return new Calculation(p, categories.findById(p.getCategoryId()).orElse(null), comp, result, baseline, lines, items);
+    }
+
+    /** Costos de la partida: sólo con COSTS_VIEW. Precio especial: con autorización de descuentos o de precios. */
+    private static void checkOverridePermissions(LineOverrides ov) {
+        boolean costChanges = ov.costItems() != null && !ov.costItems().isEmpty()
+                || ov.materials() != null && ov.materials().stream().anyMatch(m -> m.quantity() != null);
+        if (costChanges) CurrentUser.require(Perms.COSTS_VIEW);
+        if (ov.specialUnitPrice() != null || ov.customPriceMode() == CustomPriceMode.SPECIAL) {
+            if (!CurrentUser.has(Perms.QUOTATIONS_DISCOUNT) && !CurrentUser.has(Perms.PRICING_MANAGE)) {
+                throw ApiException.forbidden("No tienes autorización para establecer un precio especial.");
+            }
+        }
+    }
+
+    /**
+     * Sustitución de material (p. ej. otra tela) y consumos ajustados de la partida. El material sustituto reemplaza
+     * al original: su costo sustituye al anterior (no se suman ambos). Un consumo ajustado ya corresponde a la medida
+     * solicitada, por lo que no se vuelve a escalar.
+     */
+    private List<MaterialLine> applyMaterialOverrides(Long productId, List<MaterialLine> base, List<MaterialOverride> ovs) {
+        if (ovs == null || ovs.isEmpty()) return base;
+        Map<Long, MaterialOverride> byMaterial = new HashMap<>();
+        for (MaterialOverride o : ovs) {
+            if (base.stream().noneMatch(l -> l.materialId().equals(o.materialId()))) {
+                throw ApiException.field("overrides", "Un material personalizado no pertenece al producto.");
+            }
+            if (byMaterial.put(o.materialId(), o) != null) throw ApiException.field("overrides", "Un material está repetido en la personalización.");
+        }
+        Set<Long> replacementIds = ovs.stream().map(MaterialOverride::replacementMaterialId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, Material> repl = materials.findAllById(replacementIds).stream().collect(Collectors.toMap(Material::getId, Function.identity()));
+        Map<Long, String> typeNames = types.findAll().stream().collect(Collectors.toMap(MaterialType::getId, MaterialType::getName));
+        Map<Long, PricingRule> rulesByMaterial = ruleMap(productId, replacementIds);
+        List<MaterialLine> out = new ArrayList<>();
+        for (MaterialLine l : base) {
+            MaterialOverride o = byMaterial.get(l.materialId());
+            if (o == null) {
+                out.add(l);
+                continue;
+            }
+            MaterialLine n = l;
+            if (o.replacementMaterialId() != null && !o.replacementMaterialId().equals(l.materialId())) {
+                Material m = repl.get(o.replacementMaterialId());
+                if (m == null) throw ApiException.field("overrides", "El material sustituto no existe.");
+                if (!m.isActive()) throw ApiException.field("overrides", "El material «" + m.getName() + "» está inactivo.");
+                if (base.stream().anyMatch(x -> x.materialId().equals(m.getId()))) {
+                    throw ApiException.field("overrides", "«" + m.getName() + "» ya forma parte del producto.");
+                }
+                PricingRule r = rulesByMaterial.get(m.getId());
+                String unit = o.quantity() != null ? m.getUnitCode() : l.unitCode();
+                n = new MaterialLine(m.getId(), m.getName(), typeNames.get(m.getMaterialTypeId()), unit, m.getUnitCode(), l.quantity(), l.scaling(),
+                        m.getUnitPrice(), m.isActive(), r == null ? null : r.toData(), l.costBasis(), l.productCost(), l.mode(), l.includedIn(),
+                        "Sustituye a «" + l.name() + "»");
+            }
+            if (o.quantity() != null) {
+                n = new MaterialLine(n.materialId(), n.name(), n.typeName(), n.materialUnitCode() == null ? n.unitCode() : n.materialUnitCode(),
+                        n.materialUnitCode(), o.quantity(), Scaling.FIXED, n.materialUnitPrice(), n.materialActive(), n.rule(), n.costBasis(),
+                        n.productCost(), n.mode(), n.includedIn(), n.note() == null ? "Consumo ajustado en la cotización" : n.note() + " · consumo ajustado");
+            }
+            out.add(n);
+        }
+        return out;
+    }
+
+    private static List<CostItemLine> applyItemOverrides(List<CostItemLine> base, List<CostItemOverride> ovs) {
+        if (ovs == null || ovs.isEmpty()) return base;
+        Map<Long, BigDecimal> amounts = new HashMap<>();
+        for (CostItemOverride o : ovs) {
+            if (base.stream().noneMatch(i -> i.id() != null && i.id().equals(o.costItemId()))) {
+                throw ApiException.field("overrides", "Un concepto de costo personalizado no pertenece al producto.");
+            }
+            amounts.put(o.costItemId(), o.amount());
+        }
+        return base.stream().map(i -> amounts.containsKey(i.id())
+                ? new CostItemLine(i.id(), i.concept(), i.type(), i.supplierId(), i.supplierName(), i.amount(), i.quantity(), i.scaling(), amounts.get(i.id()))
+                : i).toList();
     }
 
     /** Resumen a medidas originales (ficha de producto, listados). */
     @Transactional(readOnly = true)
     public PricingResult summary(Product p, List<ProductMaterial> comp) {
+        return summary(p, comp, costItems.findByProductIdOrderBySortOrderAscIdAsc(p.getId()));
+    }
+
+    @Transactional(readOnly = true)
+    public PricingResult summary(Product p, List<ProductMaterial> comp, List<ProductCostItem> items) {
         CompanySettings s = settings.entity();
-        return engine.calculate(new PricingInput(productData(p), lines(p.getId(), comp), null, strategy(s.getMarkupStrategy()),
-                s.getMarkupPercent(), false, s.getTaxRate(), 1, null, null));
+        List<ProductCostItem> sorted = items.stream().sorted(Comparator.comparingInt(ProductCostItem::getSortOrder).thenComparing(ProductCostItem::getId)).toList();
+        return engine.calculate(new PricingInput(productData(p), lines(p.getId(), comp, sorted), itemLines(sorted), null,
+                strategy(s.getMarkupStrategy()), s.getMarkupPercent(), false, s.getTaxRate(), 1, null, null, null, null));
     }
 
     @Transactional(readOnly = true)
@@ -116,19 +216,28 @@ public class PricingService {
         List<Step> steps = r.steps().stream().filter(s -> costs || !"COST".equals(s.kind())).toList();
         CustomResult cr = r.custom();
         CostDetail cost = costs ? new CostDetail(r.materialsCost(), r.manufacturingCost(), r.packagingCost(), r.packagingMode(),
-                r.freightCost(), r.freightMode(), r.costForPrice(), r.totalCost(), r.markupStrategy(), r.markupPercent(),
+                r.freightCost(), r.freightMode(), r.costForPrice(), r.costKnown() ? r.totalCost() : null, r.markupStrategy(), r.markupPercent(),
                 profits ? r.estimatedProfit() : null, profits ? r.estimatedMarginPercent() : null, r.materials(),
                 cr != null ? cr.source() : (p.isCustomDimensionsEnabled() ? p.getReferenceCostSource() : ReferenceSource.MATERIALS),
                 cr == null ? null : Money.money(cr.referenceCost()), cr == null ? null : Money.money(cr.adjustedCost()),
-                cr == null ? null : Money.money(cr.difference())) : null;
+                cr == null ? null : Money.money(cr.difference()), r.costMethod(), r.costKnown(), r.costItems(), r.costItemsCost(),
+                r.logisticsCost(), r.logisticsMode(), r.suggestedPrice(), profits ? r.estimatedMarkupPercent() : null) : null;
         BigDecimal original = c.baseline() == null ? null : (c.baseline().valid() ? c.baseline().unitPrice() : null);
         BigDecimal diff = original == null || !r.valid() ? null : r.unitPrice().subtract(original);
-        return new PricingResponse(r.valid(), r.errors(), r.warnings(), p.getId(), p.getBaseCode(),
+        List<MaterialChoice> mats = r.materials().stream().map(m -> new MaterialChoice(m.materialId(), m.name(), m.typeName(), null,
+                m.unitCode(), m.quantity(), m.costMode(), m.note())).toList();
+        List<CostItemChoice> items = costs ? r.costItems().stream().map(i -> new CostItemChoice(i.id(), i.concept(), i.supplierName(),
+                i.amount(), i.scaling(), i.overridden())).toList() : List.of();
+        List<Issue> warnings = costs ? r.warnings() : r.warnings().stream().filter(w -> PUBLIC_WARNINGS.contains(w.code())).toList();
+        return new PricingResponse(r.valid(), r.errors(), warnings, p.getId(), p.getBaseCode(),
                 c.category() == null ? null : c.category().getName(), Dimensions.of(p), Dimensions.manufacturingTime(p),
                 customDto(cr), original, r.unitPrice(), diff, r.quantity(), r.grossAmount(), r.discountAmount(), r.netAmount(),
                 r.applyTax(), r.taxRate(), r.taxAmount(), r.total(), r.separateFreight(), r.separatePackaging(), steps, cost,
-                cr == null ? null : ESTIMATE_NOTICE);
+                cr == null ? null : ESTIMATE_NOTICE, r.priceMethod(), r.priceSource(), r.manualPrice(), mats, items);
     }
+
+    /** Advertencias que ventas puede ver (no revelan costos). */
+    private static final Set<String> PUBLIC_WARNINGS = Set.of("COST_PENDING");
 
     public static CustomDimensionsDto customDto(CustomResult cr) {
         if (cr == null) return null;
@@ -141,31 +250,65 @@ public class PricingService {
     public CompositionPreview preview(CompositionPreviewRequest req) {
         Set<Long> seen = new HashSet<>();
         List<ProductMaterial> comp = new ArrayList<>();
+        List<CostItemDraft> drafts = req.costItems() == null ? List.of() : req.costItems();
+        Map<Long, String> supNames = suppliers.findAllById(drafts.stream().map(CostItemDraft::supplierId).filter(Objects::nonNull).collect(Collectors.toSet()))
+                .stream().collect(Collectors.toMap(Supplier::getId, Supplier::getTradeName));
+        List<CostItemLine> items = new ArrayList<>();
+        for (CostItemDraft d : drafts) {
+            String concept = d.concept() == null || d.concept().isBlank()
+                    ? (d.supplierId() != null ? supNames.getOrDefault(d.supplierId(), "Presupuesto de proveedor") : "Costo de fabricación") : d.concept().trim();
+            items.add(new CostItemLine(null, concept, d.costType(), d.supplierId(), supNames.get(d.supplierId()), d.amount(), d.quantity(), d.scaling()));
+        }
+        Map<Integer, String> includedNames = new HashMap<>();
+        for (int k = 0; k < items.size(); k++) includedNames.put(k, items.get(k).concept());
+        List<String> included = new ArrayList<>();
         int i = 0;
         for (CompositionItem it : req.materials()) {
             if (!seen.add(it.materialId())) throw ApiException.field("materials", "Un material está repetido.");
             Material m = materials.findById(it.materialId()).orElseThrow(() -> ApiException.field("materials", "Un material no existe."));
             ProductMaterial pm = new ProductMaterial();
             pm.setMaterialId(m.getId());
-            CostBasis basis = it.costBasis() != null ? it.costBasis()
-                    : types.findById(m.getMaterialTypeId()).map(MaterialType::getCostBasis).orElse(CostBasis.PER_UNIT);
-            pm.setCostBasis(basis);
-            pm.setQuantity(basis == CostBasis.PER_PRODUCT ? null : it.quantity());
-            pm.setProductCost(basis == CostBasis.PER_PRODUCT ? it.productCost() : null);
+            MaterialCostMode mode = mode(it.costMode(), it.costBasis(), m);
+            pm.applyMode(mode);
+            pm.setQuantity(mode == MaterialCostMode.MANUAL ? null : it.quantity());
+            pm.setProductCost(mode == MaterialCostMode.MANUAL ? it.productCost() : null);
             pm.setUnitCode(m.getUnitCode());
             pm.setScaling(it.scaling() == null ? Scaling.LINEAR : it.scaling());
             pm.setSortOrder(i++);
             comp.add(pm);
+            included.add(mode == MaterialCostMode.INCLUDED && it.includedInCostItemIndex() != null ? includedNames.get(it.includedInCostItemIndex()) : null);
+        }
+        List<MaterialLine> base = lines(req.productId(), comp, List.of());
+        List<MaterialLine> lines = new ArrayList<>();
+        for (int k = 0; k < base.size(); k++) {
+            MaterialLine l = base.get(k);
+            lines.add(new MaterialLine(l.materialId(), l.name(), l.typeName(), l.unitCode(), l.materialUnitCode(), l.quantity(), l.scaling(),
+                    l.materialUnitPrice(), l.materialActive(), l.rule(), l.costBasis(), l.productCost(), l.costMode(), included.get(k), null));
         }
         CompanySettings s = settings.entity();
         ProductData pd = new ProductData(req.productId(), "el producto", req.markupStrategy(), req.markupStrategy() == null ? null : req.markupPercent(),
                 Money.nz(req.packagingCost()), req.packagingMode() == null ? ChargeMode.IN_COST : req.packagingMode(),
-                Money.nz(req.freightCost()), req.freightMode() == null ? ChargeMode.IN_COST : req.freightMode(), "cm", null, null);
-        PricingResult r = engine.calculate(new PricingInput(pd, lines(req.productId(), comp), null, strategy(s.getMarkupStrategy()),
-                s.getMarkupPercent(), false, s.getTaxRate(), 1, null, null));
-        List<Issue> errs = r.errors().stream().filter(e -> !"NO_COMPOSITION".equals(e.code())).toList();
-        return new CompositionPreview(errs.isEmpty() && !comp.isEmpty(), errs, r.materials(), comp.size(), r.materialsCost(),
-                r.manufacturingCost(), r.totalCost(), r.markupStrategy(), r.markupPercent(), r.valid() ? r.unitPrice() : null);
+                Money.nz(req.freightCost()), req.freightMode() == null ? ChargeMode.IN_COST : req.freightMode(),
+                Money.nz(req.logisticsCost()), req.logisticsMode() == null ? ChargeMode.IN_COST : req.logisticsMode(), "cm", null, null,
+                req.costMethod() == null ? CostMethod.AUTOMATIC : req.costMethod(), req.priceMethod() == null ? PriceMethod.AUTOMATIC : req.priceMethod(),
+                req.manualPrice());
+        PricingResult r = engine.calculate(new PricingInput(pd, lines, items, null, strategy(s.getMarkupStrategy()),
+                s.getMarkupPercent(), false, s.getTaxRate(), 1, null, null, null, null));
+        boolean profits = CurrentUser.has(Perms.PROFITS_VIEW);
+        boolean empty = comp.isEmpty() && items.isEmpty();
+        List<Issue> errs = r.errors().stream().filter(e -> !"NO_COMPOSITION".equals(e.code()) && !"NO_COST_ITEMS".equals(e.code())).toList();
+        return new CompositionPreview(errs.isEmpty() && !empty && r.valid(), errs, r.materials(), comp.size(), r.materialsCost(),
+                r.manufacturingCost(), r.costKnown() ? r.totalCost() : null, r.markupStrategy(), r.markupPercent(), r.valid() ? r.unitPrice() : null,
+                r.warnings(), r.costMethod(), r.priceMethod(), r.costKnown() && !empty, r.costItems(), r.costItemsCost(), r.logisticsCost(),
+                r.packagingCost(), r.freightCost(), r.suggestedPrice(), r.valid() ? r.unitPrice() : null,
+                profits ? r.estimatedProfit() : null, profits ? r.estimatedMarkupPercent() : null, profits ? r.estimatedMarginPercent() : null);
+    }
+
+    /** Participación económica: la indicada; si no, la histórica (cost_basis) o la del tipo de material. */
+    public MaterialCostMode mode(MaterialCostMode requested, CostBasis basis, Material m) {
+        if (requested != null) return requested;
+        CostBasis b = basis != null ? basis : types.findById(m.getMaterialTypeId()).map(MaterialType::getCostBasis).orElse(CostBasis.PER_UNIT);
+        return b == CostBasis.PER_PRODUCT ? MaterialCostMode.MANUAL : MaterialCostMode.AUTOMATIC;
     }
 
     // =================================================================== carga
@@ -173,32 +316,58 @@ public class PricingService {
     public static ProductData productData(Product p) {
         return new ProductData(p.getId(), p.getBaseCode(), strategy(p.getMarkupStrategy()), p.getMarkupPercent(),
                 Money.nz(p.getPackagingCost()), ChargeMode.valueOf(p.getPackagingMode().name()),
-                Money.nz(p.getFreightCost()), ChargeMode.valueOf(p.getFreightMode().name()), p.getDimensionUnit(),
+                Money.nz(p.getFreightCost()), ChargeMode.valueOf(p.getFreightMode().name()),
+                Money.nz(p.getLogisticsCost()), ChargeMode.valueOf(p.getLogisticsMode().name()), p.getDimensionUnit(),
                 new Dims(p.getLength(), p.getWidth(), p.getHeight(), p.getDiameter()),
                 new CustomConfig(p.isCustomDimensionsEnabled(), p.getReferenceDimension(), p.getAdjustmentMethod(),
-                        p.getReferenceCostSource(), p.getSupplierReferenceCost(), p.getCustomMinMeasure(), p.getCustomMaxMeasure()));
+                        p.getReferenceCostSource(), p.getSupplierReferenceCost(), p.getCustomMinMeasure(), p.getCustomMaxMeasure()),
+                p.getCostMethod(), p.getPriceMethod(), p.getManualPrice());
     }
 
-    /** Líneas del motor: material + regla aplicable (la del producto tiene prioridad sobre la global). */
+    /** Conceptos activos de presupuesto con el nombre de su proveedor. */
+    public List<CostItemLine> itemLines(List<ProductCostItem> items) {
+        List<ProductCostItem> active = items.stream().filter(ProductCostItem::isActive).toList();
+        if (active.isEmpty()) return List.of();
+        Map<Long, String> names = suppliers.findAllById(active.stream().map(ProductCostItem::getSupplierId).filter(Objects::nonNull).collect(Collectors.toSet()))
+                .stream().collect(Collectors.toMap(Supplier::getId, Supplier::getTradeName));
+        return active.stream().map(i -> new CostItemLine(i.getId(), i.getConcept(), i.getCostType(), i.getSupplierId(),
+                i.getSupplierId() == null ? null : names.get(i.getSupplierId()), i.getAmount(), i.getQuantity(), i.getScaling())).toList();
+    }
+
     public List<MaterialLine> lines(Long productId, List<ProductMaterial> comp) {
+        return lines(productId, comp, productId == null ? List.of() : costItems.findByProductIdOrderBySortOrderAscIdAsc(productId));
+    }
+
+    private Map<Long, PricingRule> ruleMap(Long productId, Collection<Long> ids) {
+        Map<Long, PricingRule> ruleByMaterial = new HashMap<>();
+        if (ids.isEmpty()) return ruleByMaterial;
+        for (PricingRule r : rules.findForMaterials(productId == null ? -1L : productId, ids)) {
+            PricingRule current = ruleByMaterial.get(r.getMaterialId());
+            if (current == null || (current.getProductId() == null && r.getProductId() != null)) ruleByMaterial.put(r.getMaterialId(), r);
+        }
+        return ruleByMaterial;
+    }
+
+    /** Líneas del motor: material + regla aplicable (la del producto tiene prioridad sobre la global) + participación económica. */
+    public List<MaterialLine> lines(Long productId, List<ProductMaterial> comp, List<ProductCostItem> items) {
         if (comp.isEmpty()) return List.of();
         Set<Long> ids = comp.stream().map(ProductMaterial::getMaterialId).collect(Collectors.toSet());
         Map<Long, Material> mats = materials.findAllById(ids).stream().collect(Collectors.toMap(Material::getId, Function.identity()));
         Map<Long, String> typeNames = types.findAllById(mats.values().stream().map(Material::getMaterialTypeId).collect(Collectors.toSet()))
                 .stream().collect(Collectors.toMap(MaterialType::getId, MaterialType::getName));
-        Map<Long, PricingRule> ruleByMaterial = new HashMap<>();
-        for (PricingRule r : rules.findForMaterials(productId == null ? -1L : productId, ids)) {
-            PricingRule current = ruleByMaterial.get(r.getMaterialId());
-            if (current == null || (current.getProductId() == null && r.getProductId() != null)) ruleByMaterial.put(r.getMaterialId(), r);
-        }
+        Map<Long, PricingRule> ruleByMaterial = ruleMap(productId, ids);
+        Map<Long, String> concepts = items.stream().collect(Collectors.toMap(ProductCostItem::getId, ProductCostItem::getConcept, (a, b) -> a));
         List<MaterialLine> out = new ArrayList<>();
         for (ProductMaterial pm : comp) {
             Material m = mats.get(pm.getMaterialId());
             if (m == null) continue;
             PricingRule r = ruleByMaterial.get(m.getId());
+            MaterialCostMode mode = pm.getCostMode() != null ? pm.getCostMode()
+                    : pm.getCostBasis() == CostBasis.PER_PRODUCT ? MaterialCostMode.MANUAL : MaterialCostMode.AUTOMATIC;
             out.add(new MaterialLine(m.getId(), m.getName(), typeNames.get(m.getMaterialTypeId()), pm.getUnitCode(), m.getUnitCode(),
                     pm.getQuantity(), pm.getScaling(), m.getUnitPrice(), m.isActive(), r == null ? null : r.toData(),
-                    pm.getCostBasis(), pm.getProductCost()));
+                    pm.getCostBasis(), pm.getProductCost(), mode,
+                    pm.getIncludedInCostItemId() == null ? null : concepts.get(pm.getIncludedInCostItemId()), null));
         }
         return out;
     }
@@ -229,7 +398,8 @@ public class PricingService {
                 r.packagingCost(), r.packagingMode(), r.freightCost(), r.freightMode(), r.costForPrice(), r.totalCost(), r.markupStrategy(),
                 r.markupPercent(), r.unitPrice(), r.quantity(), r.grossAmount(), r.discountAmount(), r.netAmount(), r.applyTax(),
                 r.taxRate(), r.taxAmount(), r.total(), r.separateFreight(), r.separatePackaging(), r.estimatedProfit(),
-                r.estimatedMarginPercent(), r.custom());
+                r.estimatedMarginPercent(), r.custom(), r.costMethod(), r.priceMethod(), r.priceSource(), r.costKnown(), r.costItems(),
+                r.costItemsCost(), r.logisticsCost(), r.logisticsMode(), r.suggestedPrice(), r.manualPrice(), r.estimatedMarkupPercent());
     }
 
     // =================================================================== reglas

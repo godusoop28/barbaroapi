@@ -50,11 +50,14 @@ public class ProductService {
     private final FileService files;
     private final AuditService audit;
     private final JdbcTemplate jdbc;
+    private final ProductCostItemRepository costItems;
 
     public ProductService(ProductRepository products, ProductImageRepository images, ProductMaterialRepository composition,
                           CategoryRepository categories, MaterialRepository materials, MaterialTypeRepository materialTypes,
                           SupplierRepository suppliers, SupplierProductRepository supplierProducts, PricingService pricing,
-                          UserRepository users, FileService files, AuditService audit, JdbcTemplate jdbc) {
+                          UserRepository users, FileService files, AuditService audit, JdbcTemplate jdbc,
+                          ProductCostItemRepository costItems) {
+        this.costItems = costItems;
         this.products = products;
         this.images = images;
         this.composition = composition;
@@ -75,9 +78,32 @@ public class ProductService {
     @Transactional(readOnly = true)
     public PageResponse<ProductListItem> list(String q, Long categoryId, Boolean active, Long materialId, Long supplierId,
                                               Integer page, Integer size, String sort) {
+        return list(q, categoryId, active, materialId, supplierId, null, null, page, size, sort);
+    }
+
+    /**
+     * status: READY, COST_PENDING (precio conocido, costo pendiente) o PRICE_PENDING (no se puede cotizar).
+     * Al filtrar por estado se evalúan todos los productos que cumplen los demás filtros y se pagina el resultado.
+     */
+    @Transactional(readOnly = true)
+    public PageResponse<ProductListItem> list(String q, Long categoryId, Boolean active, Long materialId, Long supplierId,
+                                              PricingModel.CostMethod costMethod, String status, Integer page, Integer size, String sort) {
         var pageable = Pagination.of(page, size, sort, Set.of("baseCode", "updatedAt", "createdAt"), "baseCode,asc");
-        var result = products.search(Codes.like(q), categoryId, active, materialId, supplierId, pageable);
-        List<Product> list = result.getContent();
+        if (status == null || status.isBlank()) {
+            var result = products.search(Codes.like(q), categoryId, active, materialId, supplierId, costMethod, pageable);
+            return PageResponse.of(result, listItems(result.getContent()));
+        }
+        var all = products.search(Codes.like(q), categoryId, active, materialId, supplierId, costMethod,
+                org.springframework.data.domain.PageRequest.of(0, 5000, pageable.getSort()));
+        List<ProductListItem> filtered = listItems(all.getContent()).stream().filter(i -> status.equals(i.configStatus())).toList();
+        int from = Math.min((int) pageable.getOffset(), filtered.size());
+        int to = Math.min(from + pageable.getPageSize(), filtered.size());
+        var pageResult = new org.springframework.data.domain.PageImpl<>(filtered.subList(from, to), pageable, filtered.size());
+        return PageResponse.of(pageResult, pageResult.getContent());
+    }
+
+    private List<ProductListItem> listItems(List<Product> list) {
+        boolean costs = CurrentUser.has(Perms.COSTS_VIEW);
         List<Long> ids = list.stream().map(Product::getId).toList();
         Map<Long, String> catNames = categories.findAllById(list.stream().map(Product::getCategoryId).collect(Collectors.toSet()))
                 .stream().collect(Collectors.toMap(Category::getId, Category::getName));
@@ -86,15 +112,19 @@ public class ProductService {
         Map<Long, List<ProductMaterial>> comp = composition.findByProductIdIn(ids).stream()
                 .sorted(Comparator.comparingInt(ProductMaterial::getSortOrder))
                 .collect(Collectors.groupingBy(ProductMaterial::getProductId));
-        List<ProductListItem> items = list.stream().map(p -> {
+        Map<Long, List<ProductCostItem>> items = ids.isEmpty() ? Map.of() : costItems.findByProductIdIn(ids).stream()
+                .collect(Collectors.groupingBy(ProductCostItem::getProductId));
+        return list.stream().map(p -> {
             List<ProductMaterial> pm = comp.getOrDefault(p.getId(), List.of());
-            PricingModel.PricingResult r = pricing.summary(p, pm);
+            List<ProductCostItem> ci = items.getOrDefault(p.getId(), List.of());
+            PricingModel.PricingResult r = pricing.summary(p, pm, ci);
+            String status = !r.valid() ? "PRICE_PENDING" : r.costKnown() ? "READY" : "COST_PENDING";
             return new ProductListItem(p.getId(), p.getBaseCode(), p.getCategoryId(), catNames.get(p.getCategoryId()), p.isActive(),
                     mainImages.containsKey(p.getId()) ? files.dto(mainImages.get(p.getId())) : null, Dimensions.of(p),
                     Dimensions.manufacturingTime(p), pm.size(), p.isCustomDimensionsEnabled(), r.valid() ? r.unitPrice() : null,
-                    r.valid(), p.getUpdatedAt());
+                    r.valid(), p.getUpdatedAt(), p.getCostMethod(), p.getPriceMethod(), r.costKnown(),
+                    costs && r.costKnown() ? r.totalCost() : null, status, (int) ci.stream().filter(ProductCostItem::isActive).count());
         }).toList();
-        return PageResponse.of(result, items);
     }
 
     @Transactional(readOnly = true)
@@ -126,7 +156,9 @@ public class ProductService {
         applyEconomics(p, req);
         applyCustom(p, req);
         products.saveAndFlush(p);
-        if (req.materials() != null) replaceComposition(p, req.materials());
+        List<ProductCostItem> saved = req.costItems() != null && CurrentUser.has(Perms.PRICING_MANAGE)
+                ? replaceCostItems(p, req.costItems()).items() : List.of();
+        if (req.materials() != null) replaceComposition(p, req.materials(), saved);
         audit.record("PRODUCT_CREATED", "PRODUCT", p.getId(), "Creó el producto " + p.getBaseCode());
         return detail(p);
     }
@@ -148,10 +180,17 @@ public class ProductService {
         applyCustom(p, req);
         p.setUpdatedBy(CurrentUser.id());
         products.saveAndFlush(p);
-        String compChange = req.materials() == null ? null : replaceComposition(p, req.materials());
+        CostItemsChange itemsChange = req.costItems() == null ? null : replaceCostItemsIfAllowed(p, req.costItems());
+        List<ProductCostItem> current = itemsChange != null ? itemsChange.items() : costItems.findByProductIdOrderBySortOrderAscIdAsc(id);
+        String compChange = req.materials() == null ? null : replaceComposition(p, req.materials(), current);
+        if (itemsChange != null && itemsChange.summary() != null) {
+            compChange = compChange == null ? itemsChange.summary() : compChange + " · " + itemsChange.summary();
+            audit.record("PRODUCT_COSTS_CHANGED", "PRODUCT", id, "Cambió los presupuestos y costos de fabricación de " + p.getBaseCode(),
+                    itemsChange.before(), itemsChange.after());
+        }
         Map<String, Object> afterEco = economics(p);
         if (!beforeEco.equals(afterEco)) {
-            audit.record("PRODUCT_PRICE_CHANGED", "PRODUCT", id, "Cambió flete, embalaje, estrategia o costo de referencia de " + p.getBaseCode(),
+            audit.record("PRODUCT_PRICE_CHANGED", "PRODUCT", id, "Cambió el método de costo o de precio, el precio de venta, flete, embalaje, estrategia o costo de referencia de " + p.getBaseCode(),
                     beforeEco, afterEco);
         }
         audit.record("PRODUCT_UPDATED", "PRODUCT", id, "Modificó el producto " + p.getBaseCode() + (compChange == null ? "" : " · " + compChange));
@@ -192,6 +231,7 @@ public class ProductService {
      * los valores no enviados se conservan y los cambios se rechazan.
      */
     private void applyEconomics(Product p, ProductRequest req) {
+        applyMethods(p, req);
         boolean canManage = CurrentUser.has(Perms.PRICING_MANAGE);
         String strategy = Codes.blankToNull(req.markupStrategy());
         boolean changes = !Objects.equals(strategy, p.getMarkupStrategy()) || differs(req.markupPercent(), p.getMarkupPercent())
@@ -216,6 +256,127 @@ public class ProductService {
         if (req.packagingMode() != null) p.setPackagingMode(Product.ChargeMode.valueOf(req.packagingMode()));
         p.setFreightCost(nz(req.freightCost()));
         if (req.freightMode() != null) p.setFreightMode(Product.ChargeMode.valueOf(req.freightMode()));
+    }
+
+    /**
+     * Método de costo, método de precio, precio manual y flete+embalaje combinado. Los campos no enviados (null)
+     * conservan su valor (clientes anteriores no los conocen). Sólo PRICING_MANAGE puede cambiarlos.
+     */
+    private void applyMethods(Product p, ProductRequest req) {
+        PricingModel.CostMethod costMethod = req.costMethod() != null ? req.costMethod() : p.getCostMethod();
+        PricingModel.PriceMethod priceMethod = req.priceMethod() != null ? req.priceMethod() : p.getPriceMethod();
+        BigDecimal manual = req.manualPrice() != null ? req.manualPrice() : p.getManualPrice();
+        String manualSource = req.manualPriceSource() != null ? req.manualPriceSource() : req.manualPrice() != null && differs(req.manualPrice(), p.getManualPrice())
+                ? "MANUAL" : p.getManualPriceSource();
+        BigDecimal logistics = req.logisticsCost() != null ? req.logisticsCost() : p.getLogisticsCost();
+        Product.ChargeMode logisticsMode = req.logisticsMode() != null ? Product.ChargeMode.valueOf(req.logisticsMode()) : p.getLogisticsMode();
+        boolean changes = costMethod != p.getCostMethod() || priceMethod != p.getPriceMethod() || differs(manual, p.getManualPrice())
+                || !Objects.equals(manualSource, p.getManualPriceSource()) || differs(logistics, p.getLogisticsCost())
+                || logisticsMode != p.getLogisticsMode();
+        if (!changes) return;
+        if (!CurrentUser.has(Perms.PRICING_MANAGE)) {
+            throw ApiException.forbidden("No tienes permiso para modificar el método de costo, el precio de venta o el flete y embalaje.");
+        }
+        if (priceMethod == PricingModel.PriceMethod.MANUAL && manual == null) {
+            throw ApiException.field("manualPrice", "Indica el precio de venta (sin IVA) o usa el precio automático.");
+        }
+        p.setCostMethod(costMethod);
+        p.setPriceMethod(priceMethod);
+        p.setManualPrice(manual);
+        p.setManualPriceSource(manual == null ? null : manualSource);
+        p.setLogisticsCost(nz(logistics));
+        p.setLogisticsMode(logisticsMode);
+    }
+
+    public record CostItemsChange(List<ProductCostItem> items, String summary, Map<String, Object> before, Map<String, Object> after) {}
+
+    /** Sin PRICING_MANAGE se aceptan los conceptos sólo si no cambian (el formulario los reenvía tal cual). */
+    private CostItemsChange replaceCostItemsIfAllowed(Product p, List<CostItemRequest> reqs) {
+        if (CurrentUser.has(Perms.PRICING_MANAGE)) return replaceCostItems(p, reqs);
+        List<ProductCostItem> current = costItems.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
+        boolean same = reqs.size() == current.size();
+        for (int i = 0; same && i < reqs.size(); i++) {
+            CostItemRequest r = reqs.get(i);
+            ProductCostItem c = current.get(i);
+            same = Objects.equals(r.id(), c.getId()) && (r.amount() == null || !differs(r.amount(), c.getAmount()))
+                    && Objects.equals(r.supplierId(), c.getSupplierId());
+        }
+        if (!same) throw ApiException.forbidden("No tienes permiso para modificar los presupuestos y costos de fabricación.");
+        return new CostItemsChange(current, null, null, null);
+    }
+
+    /**
+     * Reemplaza los conceptos de presupuesto. Devuelve los conceptos guardados en el orden recibido (los materiales
+     * "incluidos en presupuesto" los referencian por posición). Los conceptos con origen en un archivo conservan su
+     * referencia; al editar su importe quedan como confirmados.
+     */
+    private CostItemsChange replaceCostItems(Product p, List<CostItemRequest> reqs) {
+        if (reqs.size() > 100) throw ApiException.field("costItems", "Un producto admite como máximo 100 conceptos de costo.");
+        List<ProductCostItem> current = costItems.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
+        Map<Long, ProductCostItem> byId = current.stream().collect(Collectors.toMap(ProductCostItem::getId, Function.identity()));
+        Set<Long> supplierIds = reqs.stream().map(CostItemRequest::supplierId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, Supplier> sups = suppliers.findAllById(supplierIds).stream().collect(Collectors.toMap(Supplier::getId, Function.identity()));
+        Map<String, Object> before = costItemsSnapshot(current);
+        List<ProductCostItem> result = new ArrayList<>();
+        Set<Long> kept = new HashSet<>();
+        int order = 1;
+        for (CostItemRequest r : reqs) {
+            ProductCostItem it;
+            if (r.id() != null) {
+                it = byId.get(r.id());
+                if (it == null) throw ApiException.field("costItems", "Un concepto de costo no pertenece a este producto.");
+                if (!kept.add(it.getId())) throw ApiException.field("costItems", "Un concepto de costo está repetido.");
+            } else {
+                it = new ProductCostItem();
+                it.setProductId(p.getId());
+                it.setCreatedBy(CurrentUser.id());
+            }
+            Supplier sup = r.supplierId() == null ? null : sups.get(r.supplierId());
+            if (r.supplierId() != null && sup == null) throw ApiException.field("costItems", "Un proveedor seleccionado no existe.");
+            if (r.materialId() != null && !materials.existsById(r.materialId())) throw ApiException.field("costItems", "Un material relacionado no existe.");
+            String concept = Codes.blankToNull(r.concept());
+            if (concept == null) concept = sup != null ? "Presupuesto de proveedor" : "Costo de fabricación";
+            BigDecimal qty = r.quantity() == null ? BigDecimal.ONE : r.quantity();
+            if (it.getId() != null && it.getValidationStatus() == ProductCostItem.ValidationStatus.FILE_PENDING_VALIDATION
+                    && (differs(r.amount(), it.getAmount()) || differs(qty, it.getQuantity()))) {
+                it.setValidationStatus(ProductCostItem.ValidationStatus.CONFIRMED);
+            }
+            it.setConcept(concept.length() > 200 ? concept.substring(0, 200) : concept);
+            it.setSupplierId(r.supplierId());
+            it.setMaterialId(r.materialId());
+            it.setCostType(r.costType() != null ? r.costType() : sup != null ? PricingModel.CostItemType.SUPPLIER_BUDGET : PricingModel.CostItemType.MANUFACTURING);
+            it.setAmount(r.amount());
+            it.setQuantity(qty);
+            it.setScaling(r.scaling() == null ? PricingModel.ItemScaling.LINEAR : r.scaling());
+            it.setBudgetDate(r.budgetDate());
+            it.setBudgetReference(Codes.blankToNull(r.budgetReference()));
+            it.setNotes(Codes.blankToNull(r.notes()));
+            it.setActive(r.active() == null || r.active());
+            it.setSortOrder(order++);
+            it.setUpdatedBy(CurrentUser.id());
+            result.add(it);
+        }
+        for (ProductCostItem old : current) {
+            if (!kept.contains(old.getId())) {
+                jdbc.update("update product_materials set included_in_cost_item_id = null where included_in_cost_item_id = ?", old.getId());
+                costItems.delete(old);
+            }
+        }
+        costItems.flush();
+        costItems.saveAll(result);
+        costItems.flush();
+        Map<String, Object> after = costItemsSnapshot(result);
+        String summary = before.equals(after) ? null
+                : result.size() + (result.size() == 1 ? " concepto de costo" : " conceptos de costo");
+        return new CostItemsChange(result, summary, before, after);
+    }
+
+    private static Map<String, Object> costItemsSnapshot(List<ProductCostItem> list) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("items", list.stream().map(i -> i.getConcept() + "|" + i.getSupplierId() + "|"
+                + (i.getAmount() == null ? "pendiente" : i.getAmount().stripTrailingZeros().toPlainString()) + "|"
+                + i.getQuantity().stripTrailingZeros().toPlainString() + "|" + i.getScaling() + "|" + i.isActive()).toList());
+        return m;
     }
 
     private void applyCustom(Product p, ProductRequest req) {
@@ -256,7 +417,7 @@ public class ProductService {
     }
 
     /** Reemplaza el checklist de materiales. Devuelve un resumen para la bitácora (o null si no cambió). */
-    private String replaceComposition(Product p, List<MaterialItem> items) {
+    private String replaceComposition(Product p, List<MaterialItem> items, List<ProductCostItem> costItemsInOrder) {
         if (items.size() > 200) throw ApiException.field("materials", "Un producto admite como máximo 200 materiales.");
         List<ProductMaterial> current = composition.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
         Map<Long, ProductMaterial> byMaterial = current.stream().collect(Collectors.toMap(ProductMaterial::getMaterialId, Function.identity()));
@@ -272,12 +433,21 @@ public class ProductService {
             if (!seen.add(it.materialId())) throw ApiException.field("materials", "Un material está repetido en la composición.");
             Material m = mats.get(it.materialId());
             if (m == null) throw ApiException.field("materials", "Un material seleccionado no existe.");
-            PricingModel.CostBasis basis = it.costBasis() != null ? it.costBasis()
-                    : typeBasis.getOrDefault(m.getMaterialTypeId(), PricingModel.CostBasis.PER_UNIT);
-            BigDecimal qty = basis == PricingModel.CostBasis.PER_PRODUCT ? null : it.quantity();
-            BigDecimal productCost = basis == PricingModel.CostBasis.PER_PRODUCT ? it.productCost() : null;
-            if (basis == PricingModel.CostBasis.PER_UNIT && qty == null) {
+            PricingModel.MaterialCostMode mode = it.costMode() != null ? it.costMode()
+                    : (it.costBasis() != null ? it.costBasis() : typeBasis.getOrDefault(m.getMaterialTypeId(), PricingModel.CostBasis.PER_UNIT))
+                        == PricingModel.CostBasis.PER_PRODUCT ? PricingModel.MaterialCostMode.MANUAL : PricingModel.MaterialCostMode.AUTOMATIC;
+            PricingModel.CostBasis basis = mode == PricingModel.MaterialCostMode.MANUAL ? PricingModel.CostBasis.PER_PRODUCT : PricingModel.CostBasis.PER_UNIT;
+            // Cantidad: obligatoria para AUTOMATIC; opcional (descriptiva) para INCLUDED/INFORMATIVE; no aplica a MANUAL.
+            BigDecimal qty = mode == PricingModel.MaterialCostMode.MANUAL ? null : it.quantity();
+            BigDecimal productCost = mode == PricingModel.MaterialCostMode.MANUAL ? it.productCost() : null;
+            if (mode == PricingModel.MaterialCostMode.AUTOMATIC && qty == null) {
                 throw ApiException.field("materials", "Indica la cantidad utilizada de «" + m.getName() + "».");
+            }
+            Long includedIn = null;
+            if (mode == PricingModel.MaterialCostMode.INCLUDED && it.includedInCostItemIndex() != null) {
+                int idx = it.includedInCostItemIndex();
+                if (idx < 0 || idx >= costItemsInOrder.size()) throw ApiException.field("materials", "El presupuesto que incluye «" + m.getName() + "» no existe.");
+                includedIn = costItemsInOrder.get(idx).getId();
             }
             ProductMaterial pm = byMaterial.get(m.getId());
             if (pm == null) {
@@ -287,12 +457,13 @@ public class ProductService {
                 pm.setMaterialId(m.getId());
                 changed = true;
             } else if (!sameAmount(pm.getQuantity(), qty) || pm.getScaling() != scaling(it) || !m.getUnitCode().equals(pm.getUnitCode())
-                    || pm.getCostBasis() != basis
+                    || pm.getCostBasis() != basis || pm.getCostMode() != mode || !Objects.equals(pm.getIncludedInCostItemId(), includedIn)
                     || CurrentUser.has(Perms.PRICING_MANAGE) && !sameAmount(pm.getProductCost(), productCost)) {
                 changed = true;
             }
             pm.setQuantity(qty);
-            pm.setCostBasis(basis);
+            pm.applyMode(mode);
+            pm.setIncludedInCostItemId(includedIn);
             // El precio del carpintero es un costo: sólo PRICING_MANAGE lo modifica; para otros usuarios se conserva.
             if (CurrentUser.has(Perms.PRICING_MANAGE)) pm.setProductCost(productCost);
             else if (basis != PricingModel.CostBasis.PER_PRODUCT) pm.setProductCost(null);
@@ -454,15 +625,44 @@ public class ProductService {
         p.setSupplierReferenceCost(src.getSupplierReferenceCost());
         p.setCustomMinMeasure(src.getCustomMinMeasure());
         p.setCustomMaxMeasure(src.getCustomMaxMeasure());
+        p.setCostMethod(src.getCostMethod());
+        p.setPriceMethod(src.getPriceMethod());
+        p.setManualPrice(src.getManualPrice());
+        p.setManualPriceSource(src.getManualPriceSource());
+        p.setLogisticsCost(src.getLogisticsCost());
+        p.setLogisticsMode(src.getLogisticsMode());
         p.setCreatedBy(CurrentUser.id());
         p.setUpdatedBy(CurrentUser.id());
         products.saveAndFlush(p);
+        Map<Long, Long> itemIds = new HashMap<>();
+        for (ProductCostItem s : costItems.findByProductIdOrderBySortOrderAscIdAsc(src.getId())) {
+            ProductCostItem n = new ProductCostItem();
+            n.setProductId(p.getId());
+            n.setSupplierId(s.getSupplierId());
+            n.setMaterialId(s.getMaterialId());
+            n.setConcept(s.getConcept());
+            n.setCostType(s.getCostType());
+            n.setAmount(s.getAmount());
+            n.setQuantity(s.getQuantity());
+            n.setScaling(s.getScaling());
+            n.setBudgetDate(s.getBudgetDate());
+            n.setBudgetReference(s.getBudgetReference());
+            n.setValidationStatus(s.getValidationStatus());
+            n.setNotes(s.getNotes());
+            n.setSortOrder(s.getSortOrder());
+            n.setActive(s.isActive());
+            n.setCreatedBy(CurrentUser.id());
+            costItems.save(n);
+            itemIds.put(s.getId(), n.getId());
+        }
         for (ProductMaterial s : composition.findByProductIdOrderBySortOrderAscIdAsc(src.getId())) {
             ProductMaterial n = new ProductMaterial();
             n.setProductId(p.getId());
             n.setMaterialId(s.getMaterialId());
             n.setQuantity(s.getQuantity());
             n.setCostBasis(s.getCostBasis());
+            n.setCostMode(s.getCostMode());
+            n.setIncludedInCostItemId(s.getIncludedInCostItemId() == null ? null : itemIds.get(s.getIncludedInCostItemId()));
             n.setProductCost(s.getProductCost());
             n.setUnitCode(s.getUnitCode());
             n.setScaling(s.getScaling());
@@ -516,8 +716,10 @@ public class ProductService {
     private ProductDetail detail(Product p) {
         boolean costs = CurrentUser.has(Perms.COSTS_VIEW);
         Category c = categories.findById(p.getCategoryId()).orElse(null);
+        boolean profits = CurrentUser.has(Perms.PROFITS_VIEW);
         List<ProductMaterial> comp = composition.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
-        PricingModel.PricingResult r = pricing.summary(p, comp);
+        List<ProductCostItem> pci = costItems.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
+        PricingModel.PricingResult r = pricing.summary(p, comp, pci);
         Map<Long, PricingModel.MaterialResult> amounts = r.materials().stream()
                 .collect(Collectors.toMap(PricingModel.MaterialResult::materialId, Function.identity(), (a, b) -> a));
         Map<Long, Material> mats = materials.findAllById(comp.stream().map(ProductMaterial::getMaterialId).toList()).stream()
@@ -531,8 +733,23 @@ public class ProductService {
                     m == null ? null : typeNames.get(m.getMaterialTypeId()), pm.getUnitCode(), pm.getQuantity(), pm.getScaling(),
                     m != null && m.isActive(), pm.getCostBasis(), costs ? pm.getProductCost() : null, m != null && !m.isActive() ? "INACTIVE" : pending ? "PENDING" : "CONFIRMED",
                     costs && !pending ? a.unitPrice() : null, costs && !pending ? a.amount() : null, costs && a != null ? a.ruleDescription() : null,
-                    m == null || m.getImageFileId() == null ? null : files.dto(m.getImageFileId()));
+                    m == null || m.getImageFileId() == null ? null : files.dto(m.getImageFileId()), pm.getCostMode(),
+                    pm.getIncludedInCostItemId(), a != null && a.counted());
         }).toList();
+        List<CostItemDto> itemDtos = List.of();
+        if (costs && !pci.isEmpty()) {
+            Map<Long, String> names = suppliers.findAllById(pci.stream().map(ProductCostItem::getSupplierId).filter(Objects::nonNull).collect(Collectors.toSet()))
+                    .stream().collect(Collectors.toMap(Supplier::getId, Supplier::getTradeName));
+            Map<Long, String> matNames = materials.findAllById(pci.stream().map(ProductCostItem::getMaterialId).filter(Objects::nonNull).collect(Collectors.toSet()))
+                    .stream().collect(Collectors.toMap(Material::getId, Material::getName));
+            Map<Long, PricingModel.CostItemResult> totals = r.costItems().stream().filter(x -> x.id() != null)
+                    .collect(Collectors.toMap(PricingModel.CostItemResult::id, Function.identity(), (x, y) -> x));
+            itemDtos = pci.stream().map(i -> new CostItemDto(i.getId(), i.getConcept(), i.getSupplierId(), names.get(i.getSupplierId()),
+                    i.getMaterialId(), matNames.get(i.getMaterialId()), i.getCostType(), i.getAmount(), i.getQuantity(),
+                    Optional.ofNullable(totals.get(i.getId())).map(PricingModel.CostItemResult::amount).orElse(null), i.getScaling(),
+                    i.getBudgetDate(), i.getBudgetReference(), i.getValidationStatus().name(), i.getSourceReference(), i.getNotes(),
+                    i.isActive(), i.getSortOrder())).toList();
+        }
 
         List<SupplierProduct> sps = supplierProducts.findByProductId(p.getId());
         Map<Long, String> supNames = suppliers.findAllById(sps.stream().map(SupplierProduct::getSupplierId).toList()).stream()
@@ -548,9 +765,14 @@ public class ProductService {
                 p.getAdjustmentMethod(), p.getReferenceCostSource(), costs ? p.getSupplierReferenceCost() : null,
                 p.getCustomMinMeasure(), p.getCustomMaxMeasure());
         PricingSummary summary = new PricingSummary(r.valid(), r.errors(), r.valid() ? r.unitPrice() : null,
-                costs ? r.materialsCost() : null, costs ? r.manufacturingCost() : null, costs ? r.totalCost() : null,
-                costs && r.markupStrategy() != null ? r.markupStrategy().name() : null, costs ? r.markupPercent() : null);
+                costs ? r.materialsCost() : null, costs ? r.manufacturingCost() : null, costs && r.costKnown() ? r.totalCost() : null,
+                costs && r.markupStrategy() != null ? r.markupStrategy().name() : null, costs ? r.markupPercent() : null,
+                costs ? r.warnings() : r.warnings().stream().filter(w -> "COST_PENDING".equals(w.code())).toList(), r.costKnown(),
+                costs ? r.costItemsCost() : null, costs ? r.packagingCost() : null, costs ? r.freightCost() : null,
+                costs ? r.logisticsCost() : null, costs ? r.suggestedPrice() : null, r.manualPrice(), r.priceSource(),
+                profits ? r.estimatedProfit() : null, profits ? r.estimatedMarkupPercent() : null, profits ? r.estimatedMarginPercent() : null);
         List<String> warnings = new ArrayList<>(r.errors().stream().map(PricingModel.Issue::message).toList());
+        if (r.valid() && !r.costKnown()) warnings.add("Costo de fabricación pendiente: la rentabilidad no está confirmada.");
         if (images.findByProductIdOrderBySortOrderAscIdAsc(p.getId()).isEmpty()) warnings.add("El producto no tiene fotografías.");
         boolean hasLegacy = p.getLegacyBaseCost() != null || p.getLegacyFixedPrice() != null;
         if (hasLegacy && comp.isEmpty()) warnings.add("Producto anterior con costo o precio manual: completa su composición de materiales.");
@@ -563,7 +785,9 @@ public class ProductService {
                 costs ? p.getMarkupStrategy() : null, costs ? p.getMarkupPercent() : null, costs ? p.getPackagingCost() : null,
                 p.getPackagingMode().name(), costs ? p.getFreightCost() : null, p.getFreightMode().name(), custom, matDtos,
                 imageDtos(p.getId()), sup, summary, warnings, legacy, costs, p.getCreatedAt(), p.getUpdatedAt(),
-                userNames.get(p.getCreatedBy()), userNames.get(p.getUpdatedBy()), p.getVersion());
+                userNames.get(p.getCreatedBy()), userNames.get(p.getUpdatedBy()), p.getVersion(), p.getCostMethod(), p.getPriceMethod(),
+                p.getManualPrice(), p.getManualPriceSource(), costs ? p.getLogisticsCost() : null, p.getLogisticsMode().name(),
+                p.getCostValidation(), costs ? p.getEconomicSource() : null, itemDtos);
     }
 
     private List<ImageDto> imageDtos(Long productId) {
@@ -580,6 +804,11 @@ public class ProductService {
         m.put("freightCost", p.getFreightCost());
         m.put("freightMode", p.getFreightMode());
         m.put("supplierReferenceCost", p.getSupplierReferenceCost());
+        m.put("costMethod", p.getCostMethod());
+        m.put("priceMethod", p.getPriceMethod());
+        m.put("manualPrice", p.getManualPrice());
+        m.put("logisticsCost", p.getLogisticsCost());
+        m.put("logisticsMode", p.getLogisticsMode());
         return m;
     }
 

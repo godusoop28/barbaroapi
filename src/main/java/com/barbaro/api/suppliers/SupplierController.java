@@ -70,6 +70,12 @@ public class SupplierController {
         return service.products(id);
     }
 
+    @GetMapping("/{id}/product-costs")
+    @PreAuthorize("hasAuthority('COSTS_VIEW')")
+    public List<SupplierProductCostDto> productCosts(@PathVariable Long id) {
+        return service.productCosts(id);
+    }
+
     @GetMapping("/{id}/materials")
     @PreAuthorize("hasAnyAuthority('SUPPLIERS_MANAGE','MATERIALS_MANAGE')")
     public List<SupplierMaterialDto> materials(@PathVariable Long id) {

@@ -221,7 +221,8 @@ public class QuotationService {
             QuotationItem prev = r.id() == null ? null : existing.get(r.id());
             if (r.id() != null && prev == null) throw ApiException.field("items", "Una partida no pertenece a esta cotización.");
             QuotationItem item;
-            if (prev != null && prev.getProductId().equals(r.productId()) && sameDimensions(prev, r.customDimensions())) {
+            if (prev != null && prev.getProductId().equals(r.productId()) && sameDimensions(prev, r.customDimensions())
+                    && Objects.equals(prev.getPricingOverrides(), overridesJson(r.overrides()))) {
                 item = prev; // conserva precio, costo y snapshot
                 if (prev.getQuantity() != r.quantity() && prev.getQuantity() > 0) {
                     BigDecimal factor = BigDecimal.valueOf(r.quantity()).divide(BigDecimal.valueOf(prev.getQuantity()), 10, RoundingMode.HALF_UP);
@@ -278,7 +279,7 @@ public class QuotationService {
     /** Calcula con el motor y construye el snapshot histórico de la partida. */
     private QuotationItem priceNewItem(Quotation q, ItemRequest r, int position) {
         PricingService.Calculation c = pricing.compute(new PricingDtos.CalculateRequest(r.productId(), r.quantity(), null, null,
-                q.isApplyTax(), r.customDimensions()));
+                q.isApplyTax(), r.customDimensions(), r.overrides() == null || r.overrides().isEmpty() ? null : r.overrides()));
         PricingModel.PricingResult res = c.result();
         Product p = c.product();
         if (!res.valid()) {
@@ -296,15 +297,18 @@ public class QuotationService {
         it.setImageFileId(imageId);
         it.setImageUrl(imageId == null ? null : Optional.ofNullable(files.dto(imageId)).map(FileService.FileDto::url).orElse(null));
         it.setUnitPrice(res.unitPrice());
-        it.setUnitCost(res.totalCost());
+        // Costo desconocido: no se guarda un costo parcial (la ganancia de la partida queda "no disponible").
+        it.setUnitCost(res.costKnown() ? res.totalCost() : null);
         it.setSeparateFreight(res.separateFreight());
         it.setSeparatePackaging(res.separatePackaging());
-        it.setPricingSnapshot(toJson(Map.of("steps", res.steps(), "quantityAtPricing", res.quantity())));
+        it.setPricingOverrides(overridesJson(r.overrides()));
+        it.setPricingSnapshot(toJson(pricingSnapshot(res)));
         it.setDiscountValue(BigDecimal.ZERO);
         it.setGrossAmount(BigDecimal.ZERO);
         it.setNetAmount(BigDecimal.ZERO);
         it.setQuantity(res.quantity());
         it.setSnapshot(snapshot(p, c.composition(), res));
+        if (r.overrides() != null && !r.overrides().isEmpty()) it.getSnapshot().setMaterialsText(materialsText(res));
         it.setDimensionsText(res.custom() == null ? Dimensions.of(p) : Dimensions.of(res.custom().requestedDimensions(), res.custom().unit()));
         return it;
     }
@@ -338,6 +342,71 @@ public class QuotationService {
             s.setOriginalDimensionsText(Dimensions.of(p));
         }
         return s;
+    }
+
+    /**
+     * Copia interna de los valores económicos usados al cotizar (protegida: sólo con COSTS_VIEW, nunca en el PDF).
+     * Al convertir a pedido se copia tal cual: no se recalcula con precios nuevos.
+     */
+    private static Map<String, Object> pricingSnapshot(PricingModel.PricingResult res) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("steps", res.steps());
+        m.put("quantityAtPricing", res.quantity());
+        m.put("costMethod", res.costMethod());
+        m.put("priceMethod", res.priceMethod());
+        m.put("priceSource", res.priceSource());
+        m.put("costKnown", res.costKnown());
+        m.put("materials", res.materials());
+        m.put("costItems", res.costItems());
+        m.put("materialsCost", res.materialsCost());
+        m.put("costItemsCost", res.costItemsCost());
+        m.put("manufacturingCost", res.manufacturingCost());
+        m.put("packagingCost", res.packagingCost());
+        m.put("freightCost", res.freightCost());
+        m.put("logisticsCost", res.logisticsCost());
+        m.put("totalCost", res.totalCost());
+        m.put("markupStrategy", res.markupStrategy());
+        m.put("markupPercent", res.markupPercent());
+        m.put("suggestedPrice", res.suggestedPrice());
+        m.put("manualPrice", res.manualPrice());
+        m.put("unitPrice", res.unitPrice());
+        m.put("taxRate", res.taxRate());
+        return m;
+    }
+
+    private String overridesJson(PricingDtos.LineOverrides o) {
+        return o == null || o.isEmpty() ? null : toJson(o);
+    }
+
+    private PricingDtos.LineOverrides overrides(String json) {
+        if (json == null) return null;
+        try {
+            return mapper.readValue(json, PricingDtos.LineOverrides.class);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** Ventas ve la tela elegida y el modo de precio, no los costos capturados. */
+    private static PricingDtos.LineOverrides visibleOverrides(PricingDtos.LineOverrides o, boolean costs) {
+        if (o == null || costs) return o;
+        List<PricingDtos.MaterialOverride> mats = o.materials() == null ? null : o.materials().stream()
+                .filter(m -> m.replacementMaterialId() != null)
+                .map(m -> new PricingDtos.MaterialOverride(m.materialId(), m.replacementMaterialId(), null)).toList();
+        return new PricingDtos.LineOverrides(mats, null, o.customPriceMode(), o.specialUnitPrice());
+    }
+
+    private static String priceSource(String snapshotJson) {
+        if (snapshotJson == null) return null;
+        int i = snapshotJson.indexOf("\"priceSource\":\"");
+        if (i < 0) return null;
+        int start = i + 15, end = snapshotJson.indexOf('"', start);
+        return end < 0 ? null : snapshotJson.substring(start, end);
+    }
+
+    private static String materialsText(PricingModel.PricingResult res) {
+        String text = res.materials().stream().map(PricingModel.MaterialResult::name).distinct().collect(Collectors.joining(", "));
+        return text.isEmpty() ? null : text.length() > 2000 ? text.substring(0, 1997) + "..." : text;
     }
 
     private String materialsText(List<ProductMaterial> comp) {
@@ -395,7 +464,7 @@ public class QuotationService {
         int order = 1;
         for (QuotationItem src : old) {
             QuotationItem it = priceNewItem(q, new ItemRequest(null, src.getProductId(), src.getQuantity(), src.getDiscountType(),
-                    src.getDiscountValue(), customRequest(src.getSnapshot()), null), order);
+                    src.getDiscountValue(), customRequest(src.getSnapshot()), null, overrides(src.getPricingOverrides())), order);
             it.setSortOrder(order++);
             it.setQuantity(src.getQuantity());
             it.setDiscountType(src.getDiscountType());
@@ -685,14 +754,16 @@ public class QuotationService {
                     s == null ? null : s.getManufacturingTimeText(), s != null && s.isCustomDimensions(),
                     customDto(s, costs, i.getDimensionsText()), i.getQuantity(), i.getUnitPrice(), i.getDiscountType(), i.getDiscountValue(),
                     i.getDiscountAmount(), i.getGrossAmount(), i.getNetAmount(), i.getSeparateFreight(), i.getSeparatePackaging(),
-                    costs ? i.getUnitCost() : null, costs ? i.getTotalCost() : null, costs ? steps(i.getPricingSnapshot()) : null);
+                    costs ? i.getUnitCost() : null, costs ? i.getTotalCost() : null, costs ? steps(i.getPricingSnapshot()) : null,
+                    visibleOverrides(overrides(i.getPricingOverrides()), costs), priceSource(i.getPricingSnapshot()), i.getUnitCost() != null);
         }).toList();
+        boolean costsComplete = list.stream().allMatch(i -> i.getUnitCost() != null);
         Long rootId = q.getRootId() != null ? q.getRootId() : q.getId();
         List<RevisionRef> revs = new ArrayList<>();
         quotations.findById(rootId).ifPresent(r -> revs.add(new RevisionRef(r.getId(), r.getFolio(), r.getRevisionNumber(), r.getStatus().name())));
         quotations.findByRootIdOrderByRevisionNumberAsc(rootId).forEach(r -> revs.add(new RevisionRef(r.getId(), r.getFolio(), r.getRevisionNumber(), r.getStatus().name())));
         Order order = orders.findByQuotationId(q.getId()).orElse(null);
-        BigDecimal profit = profits ? q.getTaxBase().subtract(q.getFreightAmount()).subtract(q.getPackagingAmount()).subtract(q.getTotalCost()) : null;
+        BigDecimal profit = profits && costsComplete ? q.getTaxBase().subtract(q.getFreightAmount()).subtract(q.getPackagingAmount()).subtract(q.getTotalCost()) : null;
         return new QuotationDetail(q.getId(), q.getFolio(), q.getRootId(), q.getRevisionOfId(), q.getRevisionNumber(),
                 new CustomerRef(q.getCustomerId(), q.getCustomerName(), q.getCustomerPhone(), q.getCustomerEmail()),
                 q.getStatus().name(), q.getQuoteDate(), q.getValidUntil(), q.getResponsibleId(), q.getResponsibleName(),

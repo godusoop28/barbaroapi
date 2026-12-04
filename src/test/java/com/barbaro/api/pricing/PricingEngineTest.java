@@ -60,7 +60,7 @@ class PricingEngineTest {
         assertThat(r.materials().get(0).amount()).isEqualByComparingTo("12000");
         assertThat(r.materials().get(0).costBasis()).isEqualTo(CostBasis.PER_PRODUCT);
         assertThat(r.materialsCost()).isEqualByComparingTo("15200"); // 12000 + 8 × 400
-        assertThat(r.steps()).anyMatch(s -> "Nogal".equals(s.label()) && s.detail().contains("carpintero"));
+        assertThat(r.steps()).anyMatch(s -> "Nogal".equals(s.label()) && s.detail().contains("Importe manual"));
     }
 
     @Test

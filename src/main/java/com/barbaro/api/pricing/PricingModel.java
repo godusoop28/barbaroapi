@@ -55,6 +55,33 @@ public final class PricingModel {
      */
     public enum CostBasis { PER_UNIT, PER_PRODUCT }
 
+    /** Decisión 1: cómo se obtiene el costo de fabricación. */
+    public enum CostMethod { AUTOMATIC, MANUAL, MIXED }
+
+    /** Decisión 2: cómo se determina el precio de venta (independiente del costo). */
+    public enum PriceMethod { AUTOMATIC, MANUAL }
+
+    /**
+     * Participación económica de un material en un producto.
+     * AUTOMATIC: cantidad × precio unitario (con su regla). MANUAL: importe propio del material en este producto.
+     * INCLUDED: incluido en un presupuesto (no se suma). INFORMATIVE: sólo describe el mueble (no se suma ni exige precio).
+     */
+    public enum MaterialCostMode { AUTOMATIC, MANUAL, INCLUDED, INFORMATIVE;
+        public boolean economic() { return this == AUTOMATIC || this == MANUAL; }
+    }
+
+    /** Tipo de concepto de un presupuesto. No se inventan especialidades: por omisión, presupuesto de proveedor. */
+    public enum CostItemType { SUPPLIER_BUDGET, MANUFACTURING, MATERIAL, SERVICE, OTHER }
+
+    /** Cómo responde un concepto manual a un cambio de medidas. MANUAL: requiere capturar el nuevo importe. */
+    public enum ItemScaling { LINEAR, AREA, FIXED, MANUAL }
+
+    /** Con precio de venta manual y medidas especiales: cómo se obtiene el precio de la partida. */
+    public enum CustomPriceMode { RECALCULATE, PROPORTIONAL, SPECIAL }
+
+    /** De dónde sale el precio unitario usado. */
+    public enum PriceSource { SUGGESTED, MANUAL, CUSTOM_RECALCULATED, CUSTOM_PROPORTIONAL, SPECIAL }
+
     /** A: costo completo proporcional (regla de tres). B: por componentes escalables. Mutuamente excluyentes. */
     public enum AdjustmentMethod { PROPORTIONAL, BY_COMPONENTS }
 
@@ -75,31 +102,85 @@ public final class PricingModel {
     public record CustomConfig(boolean enabled, Dimension referenceDimension, AdjustmentMethod method, ReferenceSource source,
                                BigDecimal supplierReferenceCost, BigDecimal minMeasure, BigDecimal maxMeasure) {}
 
+    /**
+     * logisticsCost/logisticsMode: flete y embalaje combinados en un solo importe (no se dividen).
+     * manualPrice: precio de venta sin IVA cuando priceMethod = MANUAL.
+     */
     public record ProductData(Long id, String code, MarkupStrategy markupStrategy, BigDecimal markupPercent,
                               BigDecimal packagingCost, ChargeMode packagingMode, BigDecimal freightCost, ChargeMode freightMode,
-                              String dimensionUnit, Dims dimensions, CustomConfig custom) {}
+                              BigDecimal logisticsCost, ChargeMode logisticsMode,
+                              String dimensionUnit, Dims dimensions, CustomConfig custom,
+                              CostMethod costMethod, PriceMethod priceMethod, BigDecimal manualPrice) {
+        public ProductData(Long id, String code, MarkupStrategy markupStrategy, BigDecimal markupPercent,
+                           BigDecimal packagingCost, ChargeMode packagingMode, BigDecimal freightCost, ChargeMode freightMode,
+                           String dimensionUnit, Dims dimensions, CustomConfig custom) {
+            this(id, code, markupStrategy, markupPercent, packagingCost, packagingMode, freightCost, freightMode, BigDecimal.ZERO,
+                    ChargeMode.IN_COST, dimensionUnit, dimensions, custom, CostMethod.AUTOMATIC, PriceMethod.AUTOMATIC, null);
+        }
+    }
 
     public record RuleData(Long id, String name, RuleType ruleType, BaseType baseType, BigDecimal value, BigDecimal referencePrice,
                            String unitCode, boolean productScoped) {}
 
     /** unitCode: unidad registrada en la composición; materialUnitCode: unidad actual del material. */
+    /**
+     * unitCode: unidad registrada en la composición; materialUnitCode: unidad actual del material.
+     * costMode decide si el material se suma (AUTOMATIC/MANUAL) o no (INCLUDED/INFORMATIVE).
+     * productCost: importe del material en este producto (MANUAL). includedIn: concepto que ya lo incluye.
+     * note: aclaración de la partida (p. ej. «sustituye a Tela base»).
+     */
     public record MaterialLine(Long materialId, String name, String typeName, String unitCode, String materialUnitCode,
                                BigDecimal quantity, Scaling scaling, BigDecimal materialUnitPrice, boolean materialActive,
-                               RuleData rule, CostBasis costBasis, BigDecimal productCost) {
+                               RuleData rule, CostBasis costBasis, BigDecimal productCost, MaterialCostMode costMode,
+                               String includedIn, String note) {
+        public MaterialLine(Long materialId, String name, String typeName, String unitCode, String materialUnitCode,
+                            BigDecimal quantity, Scaling scaling, BigDecimal materialUnitPrice, boolean materialActive,
+                            RuleData rule, CostBasis costBasis, BigDecimal productCost) {
+            this(materialId, name, typeName, unitCode, materialUnitCode, quantity, scaling, materialUnitPrice, materialActive, rule,
+                    costBasis, productCost, costBasis == CostBasis.PER_PRODUCT ? MaterialCostMode.MANUAL : MaterialCostMode.AUTOMATIC, null, null);
+        }
         public MaterialLine(Long materialId, String name, String typeName, String unitCode, String materialUnitCode,
                             BigDecimal quantity, Scaling scaling, BigDecimal materialUnitPrice, boolean materialActive, RuleData rule) {
             this(materialId, name, typeName, unitCode, materialUnitCode, quantity, scaling, materialUnitPrice, materialActive, rule,
                     CostBasis.PER_UNIT, null);
+        }
+        public MaterialCostMode mode() {
+            if (costMode != null) return costMode;
+            return costBasis == CostBasis.PER_PRODUCT ? MaterialCostMode.MANUAL : MaterialCostMode.AUTOMATIC;
+        }
+    }
+
+    /**
+     * Concepto de "Presupuestos y costos de fabricación". amount: importe unitario (null = pendiente, nunca cero);
+     * total = amount × quantity. overrideAmount: importe capturado sólo para la partida de cotización (sustituye
+     * al del producto y no se vuelve a escalar).
+     */
+    public record CostItemLine(Long id, String concept, CostItemType type, Long supplierId, String supplierName, BigDecimal amount,
+                               BigDecimal quantity, ItemScaling scaling, BigDecimal overrideAmount) {
+        public CostItemLine(Long id, String concept, CostItemType type, Long supplierId, String supplierName, BigDecimal amount,
+                            BigDecimal quantity, ItemScaling scaling) {
+            this(id, concept, type, supplierId, supplierName, amount, quantity, scaling, null);
         }
     }
 
     /** Medidas solicitadas por el cliente, en la unidad indicada (se convierten a la unidad del producto). */
     public record CustomRequest(String unit, BigDecimal length, BigDecimal width, BigDecimal height, BigDecimal diameter) {}
 
-    public record PricingInput(ProductData product, List<MaterialLine> materials, CustomRequest custom,
+    /**
+     * customPriceMode/specialUnitPrice: decisión de precio de la partida (precio manual con medidas especiales, o
+     * precio especial autorizado). La sustitución de telas y los consumos ajustados ya vienen aplicados en materials.
+     */
+    public record PricingInput(ProductData product, List<MaterialLine> materials, List<CostItemLine> costItems, CustomRequest custom,
                                MarkupStrategy globalMarkupStrategy, BigDecimal globalMarkupPercent,
                                boolean applyTax, BigDecimal taxRate, int quantity, DiscountType discountType,
-                               BigDecimal discountValue) {}
+                               BigDecimal discountValue, CustomPriceMode customPriceMode, BigDecimal specialUnitPrice) {
+        public PricingInput(ProductData product, List<MaterialLine> materials, CustomRequest custom,
+                            MarkupStrategy globalMarkupStrategy, BigDecimal globalMarkupPercent,
+                            boolean applyTax, BigDecimal taxRate, int quantity, DiscountType discountType, BigDecimal discountValue) {
+            this(product, materials, List.of(), custom, globalMarkupStrategy, globalMarkupPercent, applyTax, taxRate, quantity,
+                    discountType, discountValue, null, null);
+        }
+    }
 
     public record Issue(String code, String message, Long materialId) {}
 
@@ -109,7 +190,24 @@ public final class PricingModel {
     /** Importe de un material (interno: sólo con permiso de costos). */
     public record MaterialResult(Long materialId, String name, String typeName, String unitCode, BigDecimal originalQuantity,
                                  BigDecimal quantity, Scaling scaling, BigDecimal unitPrice, BigDecimal amount,
-                                 String ruleDescription, boolean pending, CostBasis costBasis) {}
+                                 String ruleDescription, boolean pending, CostBasis costBasis, MaterialCostMode costMode,
+                                 boolean counted, String includedIn, String note) {
+        public MaterialResult(Long materialId, String name, String typeName, String unitCode, BigDecimal originalQuantity,
+                              BigDecimal quantity, Scaling scaling, BigDecimal unitPrice, BigDecimal amount,
+                              String ruleDescription, boolean pending, CostBasis costBasis) {
+            this(materialId, name, typeName, unitCode, originalQuantity, quantity, scaling, unitPrice, amount, ruleDescription, pending,
+                    costBasis, costBasis == CostBasis.PER_PRODUCT ? MaterialCostMode.MANUAL : MaterialCostMode.AUTOMATIC, true, null, null);
+        }
+        MaterialResult as(MaterialCostMode mode, boolean counted, String includedIn, String note) {
+            return new MaterialResult(materialId, name, typeName, unitCode, originalQuantity, quantity, scaling, unitPrice, amount,
+                    ruleDescription, pending, costBasis, mode, counted, includedIn, note);
+        }
+    }
+
+    /** Importe de un concepto de presupuesto (interno). estimated: escalado por medidas, no confirmado por el proveedor. */
+    public record CostItemResult(Long id, String concept, CostItemType type, Long supplierId, String supplierName,
+                                 BigDecimal unitAmount, BigDecimal quantity, BigDecimal originalAmount, BigDecimal amount,
+                                 ItemScaling scaling, BigDecimal factor, boolean estimated, boolean overridden, boolean pending) {}
 
     /** Resultado del ajuste por medidas personalizadas. Medidas en la unidad del producto. */
     public record CustomResult(Dimension referenceDimension, String unit, BigDecimal originalMeasure, BigDecimal requestedMeasure,
@@ -145,5 +243,20 @@ public final class PricingModel {
             BigDecimal separatePackaging,
             BigDecimal estimatedProfit,
             BigDecimal estimatedMarginPercent,
-            CustomResult custom) {}
+            CustomResult custom,
+            // ---- métodos de costo y precio
+            CostMethod costMethod,
+            PriceMethod priceMethod,
+            PriceSource priceSource,
+            /* false: algún costo económico está pendiente (la ganancia no se puede calcular). */
+            boolean costKnown,
+            List<CostItemResult> costItems,
+            BigDecimal costItemsCost,
+            BigDecimal logisticsCost,
+            ChargeMode logisticsMode,
+            /* Precio sugerido por la estrategia comercial (null si falta el costo o la estrategia). */
+            BigDecimal suggestedPrice,
+            BigDecimal manualPrice,
+            /* Ganancia / costo × 100 (incremento real sobre costo). */
+            BigDecimal estimatedMarkupPercent) {}
 }

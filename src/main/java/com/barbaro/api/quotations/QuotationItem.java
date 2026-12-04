@@ -64,6 +64,9 @@ public class QuotationItem {
     private BigDecimal unitCost;
     @Column(name = "total_cost")
     private BigDecimal totalCost;
+    /** Personalización de la partida (JSON): tela, consumos, costos, precio especial. Nunca modifica el producto. */
+    @Column(name = "pricing_overrides")
+    private String pricingOverrides;
     @Column(name = "pricing_snapshot")
     private String pricingSnapshot;
     @jakarta.persistence.Embedded

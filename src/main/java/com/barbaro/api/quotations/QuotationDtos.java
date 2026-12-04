@@ -31,7 +31,8 @@ public final class QuotationDtos {
                           String manufacturingTimeText, boolean customDimensions, CustomLineDto custom, int quantity,
                           BigDecimal unitPrice, String discountType, BigDecimal discountValue, BigDecimal discountAmount,
                           BigDecimal grossAmount, BigDecimal netAmount, BigDecimal separateFreight, BigDecimal separatePackaging,
-                          BigDecimal unitCost, BigDecimal totalCost, List<PricingModel.Step> pricingSteps) {}
+                          BigDecimal unitCost, BigDecimal totalCost, List<PricingModel.Step> pricingSteps,
+                          PricingDtos.LineOverrides overrides, String priceSource, boolean costKnown) {}
 
     public record CustomerRef(Long id, String name, String whatsapp, String email) {}
 
@@ -58,7 +59,13 @@ public final class QuotationDtos {
                               @Pattern(regexp = "PERCENT|AMOUNT") String discountType,
                               @DecimalMin(value = "0", message = "El descuento no puede ser negativo.") BigDecimal discountValue,
                               @Valid PricingDtos.CustomDimensionsRequest customDimensions,
-                              @Size(max = 2000) String description) {}
+                              @Size(max = 2000) String description,
+                              @Valid PricingDtos.LineOverrides overrides) {
+        public ItemRequest(Long id, Long productId, Integer quantity, String discountType, BigDecimal discountValue,
+                           PricingDtos.CustomDimensionsRequest customDimensions, String description) {
+            this(id, productId, quantity, discountType, discountValue, customDimensions, description, null);
+        }
+    }
 
     /** Sin flete/embalaje manuales (se toman de los productos) y con IVA por interruptor. */
     public record QuotationRequest(@NotNull(message = "Selecciona el cliente.") Long customerId,

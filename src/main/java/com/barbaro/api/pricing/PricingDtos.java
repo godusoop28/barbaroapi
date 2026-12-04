@@ -23,12 +23,46 @@ public final class PricingDtos {
         }
     }
 
+    /**
+     * Personalización de una partida (sólo para la cotización; nunca modifica el producto).
+     * replacementMaterialId: sustituye el material (p. ej. otra tela) — se reemplaza su costo, no se suman ambos.
+     * quantity: consumo ajustado (sustituye la estimación proporcional).
+     */
+    public record MaterialOverride(@NotNull(message = "Indica el material.") Long materialId, Long replacementMaterialId,
+                                   @DecimalMin(value = "0.0001", message = "El consumo debe ser mayor a cero.")
+                                   @Digits(integer = 8, fraction = 4, message = "Usa máximo cuatro decimales.") BigDecimal quantity) {}
+
+    /** Importe de un concepto de presupuesto capturado sólo para la partida. */
+    public record CostItemOverride(@NotNull(message = "Indica el concepto.") Long costItemId,
+                                   @NotNull(message = "Indica el importe.") @DecimalMin(value = "0", message = "El importe no puede ser negativo.")
+                                   @Digits(integer = 10, fraction = 2, message = "Usa máximo dos decimales.") BigDecimal amount) {}
+
+    /**
+     * customPriceMode: con precio manual y medidas especiales, cómo se obtiene el precio (recalcular, proporcional o especial).
+     * specialUnitPrice: precio especial sin IVA (requiere autorización).
+     */
+    public record LineOverrides(@Valid List<MaterialOverride> materials, @Valid List<CostItemOverride> costItems,
+                                CustomPriceMode customPriceMode,
+                                @DecimalMin(value = "0.01", message = "El precio especial debe ser mayor a cero.")
+                                @Digits(integer = 10, fraction = 2, message = "Usa máximo dos decimales.") BigDecimal specialUnitPrice) {
+        public boolean isEmpty() {
+            return (materials == null || materials.isEmpty()) && (costItems == null || costItems.isEmpty())
+                    && customPriceMode == null && specialUnitPrice == null;
+        }
+    }
+
     public record CalculateRequest(@NotNull(message = "Selecciona un producto.") Long productId,
                                    @Min(value = 1, message = "La cantidad debe ser al menos 1.") @Max(10000) Integer quantity,
                                    DiscountType discountType,
                                    @DecimalMin(value = "0", message = "El descuento no puede ser negativo.") BigDecimal discountValue,
                                    Boolean applyTax,
-                                   @Valid CustomDimensionsRequest customDimensions) {}
+                                   @Valid CustomDimensionsRequest customDimensions,
+                                   @Valid LineOverrides overrides) {
+        public CalculateRequest(Long productId, Integer quantity, DiscountType discountType, BigDecimal discountValue, Boolean applyTax,
+                                CustomDimensionsRequest customDimensions) {
+            this(productId, quantity, discountType, discountValue, applyTax, customDimensions, null);
+        }
+    }
 
     /** Información de medidas especiales visible para ventas (sin costos). */
     public record CustomDimensionsDto(Dimension referenceDimension, String unit, BigDecimal originalMeasure, BigDecimal requestedMeasure,
@@ -40,7 +74,10 @@ public final class PricingDtos {
                              BigDecimal freightCost, ChargeMode freightMode, BigDecimal costForPrice, BigDecimal totalCost,
                              MarkupStrategy markupStrategy, BigDecimal markupPercent, BigDecimal estimatedProfit,
                              BigDecimal estimatedMarginPercent, List<MaterialResult> materials, ReferenceSource referenceSource,
-                             BigDecimal referenceCost, BigDecimal adjustedCost, BigDecimal costDifference) {}
+                             BigDecimal referenceCost, BigDecimal adjustedCost, BigDecimal costDifference,
+                             CostMethod costMethod, boolean costKnown, List<CostItemResult> costItems, BigDecimal costItemsCost,
+                             BigDecimal logisticsCost, ChargeMode logisticsMode, BigDecimal suggestedPrice,
+                             BigDecimal estimatedMarkupPercent) {}
 
     public record PricingResponse(boolean valid, List<Issue> errors, List<Issue> warnings, Long productId, String baseCode,
                                   String categoryName, String dimensionsText, String manufacturingTimeText,
@@ -48,25 +85,50 @@ public final class PricingDtos {
                                   BigDecimal priceDifference, int quantity, BigDecimal grossAmount, BigDecimal discountAmount,
                                   BigDecimal netAmount, boolean applyTax, BigDecimal taxRate, BigDecimal taxAmount, BigDecimal total,
                                   BigDecimal separateFreight, BigDecimal separatePackaging, List<Step> steps, CostDetail cost,
-                                  String notice) {}
+                                  String notice, PriceMethod priceMethod, PriceSource priceSource, BigDecimal manualPrice,
+                                  List<MaterialChoice> materials, List<CostItemChoice> costItems) {}
+
+    /** Materiales de la partida (visibles para ventas: sin costos) para elegir sustitutos y consumos. */
+    public record MaterialChoice(Long materialId, String name, String typeName, Long materialTypeId, String unitCode,
+                                 BigDecimal quantity, MaterialCostMode costMode, String note) {}
+
+    /** Conceptos de presupuesto de la partida (sólo con COSTS_VIEW). */
+    public record CostItemChoice(Long id, String concept, String supplierName, BigDecimal amount, ItemScaling scaling,
+                                 boolean overridden) {}
 
     // ---------------------------------------------------------------- vista previa de composición (ficha de producto)
 
+    /** includedInCostItemIndex: posición (0..n) del concepto de costItems que ya incluye este material. */
     public record CompositionItem(@NotNull(message = "Selecciona el material.") Long materialId,
                                   @DecimalMin(value = "0.0001", message = "La cantidad debe ser mayor a cero.")
                                   @Digits(integer = 8, fraction = 4, message = "Usa máximo cuatro decimales.") BigDecimal quantity,
                                   Scaling scaling, CostBasis costBasis,
-                                  @DecimalMin(value = "0", message = "El precio del carpintero no puede ser negativo.") BigDecimal productCost) {}
+                                  @DecimalMin(value = "0", message = "El importe no puede ser negativo.") BigDecimal productCost,
+                                  MaterialCostMode costMode, Integer includedInCostItemIndex) {}
+
+    /** Concepto de presupuesto en la vista previa del formulario. */
+    public record CostItemDraft(@Size(max = 200) String concept, Long supplierId, CostItemType costType,
+                                @DecimalMin(value = "0", message = "El importe no puede ser negativo.") BigDecimal amount,
+                                @DecimalMin(value = "0.0001", message = "La cantidad debe ser mayor a cero.") BigDecimal quantity,
+                                ItemScaling scaling) {}
 
     public record CompositionPreviewRequest(Long productId,
                                             @NotNull @Valid List<CompositionItem> materials,
                                             @DecimalMin("0") BigDecimal packagingCost, ChargeMode packagingMode,
                                             @DecimalMin("0") BigDecimal freightCost, ChargeMode freightMode,
-                                            MarkupStrategy markupStrategy, @DecimalMin("0") @DecimalMax("1000") BigDecimal markupPercent) {}
+                                            MarkupStrategy markupStrategy, @DecimalMin("0") @DecimalMax("1000") BigDecimal markupPercent,
+                                            CostMethod costMethod, PriceMethod priceMethod, @DecimalMin("0") BigDecimal manualPrice,
+                                            @DecimalMin("0") BigDecimal logisticsCost, ChargeMode logisticsMode,
+                                            @Valid List<CostItemDraft> costItems) {}
 
+    /** Resumen económico del formulario. profit/margen sólo con PROFITS_VIEW. */
     public record CompositionPreview(boolean valid, List<Issue> errors, List<MaterialResult> materials, int materialsCount,
                                      BigDecimal materialsCost, BigDecimal manufacturingCost, BigDecimal totalCost,
-                                     MarkupStrategy markupStrategy, BigDecimal markupPercent, BigDecimal unitPrice) {}
+                                     MarkupStrategy markupStrategy, BigDecimal markupPercent, BigDecimal unitPrice,
+                                     List<Issue> warnings, CostMethod costMethod, PriceMethod priceMethod, boolean costKnown,
+                                     List<CostItemResult> costItems, BigDecimal costItemsCost, BigDecimal logisticsCost,
+                                     BigDecimal packagingCost, BigDecimal freightCost, BigDecimal suggestedPrice, BigDecimal salePrice,
+                                     BigDecimal estimatedProfit, BigDecimal estimatedMarkupPercent, BigDecimal estimatedMarginPercent) {}
 
     // ---------------------------------------------------------------- reglas por material
 
