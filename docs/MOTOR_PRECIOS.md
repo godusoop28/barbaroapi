@@ -1,5 +1,7 @@
 # Motor de costos y precios
 
+> **Tercera iteración (V12):** mano de obra fija, opciones personalizables (tela, madera) y modalidades de precio. Ver `CONFIGURADOR_PRODUCTO.md`.
+
 Implementación: `barbaroapi/src/main/java/com/barbaro/api/pricing/PricingEngine.java` (función pura, sin acceso a base de datos ni evaluación de fórmulas). Pruebas: `PricingEngineTest` (36 casos).
 
 ## Conceptos

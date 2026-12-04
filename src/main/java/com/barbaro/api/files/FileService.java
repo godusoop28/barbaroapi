@@ -38,8 +38,9 @@ public class FileService {
     private final FileStorage storage;
     private final AppProperties props;
 
+    /** thumbUrl: miniatura optimizada (Cloudinary: recorte 480×360, calidad y formato automáticos); igual a url en otros almacenes. */
     public record FileDto(Long id, String url, String originalName, String contentType, long sizeBytes,
-                          Integer width, Integer height, String purpose) {}
+                          Integer width, Integer height, String purpose, String thumbUrl) {}
 
     public FileService(StoredFileRepository repo, FileStorage storage, AppProperties props) {
         this.repo = repo;
@@ -69,6 +70,12 @@ public class FileService {
 
         String safeName = safeName(originalName);
         String ext = extension(safeName);
+        String hash = sha256(bytes);
+        // Fotografías de producto: el mismo archivo subido otra vez reutiliza el registro existente (sin duplicar en Cloudinary).
+        if (purpose == StoredFile.Purpose.PRODUCT_IMAGE) {
+            var same = repo.findFirstByContentHashAndPurposeOrderByIdAsc(hash, purpose);
+            if (same.isPresent()) return toDto(same.get());
+        }
         if (!(receipt ? RECEIPT_EXT : IMAGE_EXT).contains(ext)) {
             throw ApiException.field("file", receipt ? "Formato no permitido. Usa JPG, PNG, WEBP o PDF." : "Formato no permitido. Usa JPG, PNG o WEBP.");
         }
@@ -91,7 +98,17 @@ public class FileService {
         LocalDate d = LocalDate.now();
         String key = purpose.name().toLowerCase(Locale.ROOT) + "/" + d.getYear() + "/" + String.format("%02d", d.getMonthValue())
                 + "/" + UUID.randomUUID() + "." + (ext.equals("jpeg") ? "jpg" : ext);
-        return toDto(persist(bytes, key, safeName, detected, w, h, purpose, visibility));
+        StoredFile saved = persist(bytes, key, safeName, detected, w, h, purpose, visibility);
+        saved.setContentHash(hash);
+        return toDto(repo.save(saved));
+    }
+
+    static String sha256(byte[] bytes) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /**
@@ -211,8 +228,18 @@ public class FileService {
     }
 
     public static FileDto toDto(StoredFile f) {
-        return new FileDto(f.getId(), f.displayUrl(), f.getOriginalName(), f.getContentType(), f.getSizeBytes(),
-                f.getWidth(), f.getHeight(), f.getPurpose().name());
+        String url = f.displayUrl();
+        return new FileDto(f.getId(), url, f.getOriginalName(), f.getContentType(), f.getSizeBytes(),
+                f.getWidth(), f.getHeight(), f.getPurpose().name(), thumb(url, f.getContentType()));
+    }
+
+    /** Miniatura por transformación de Cloudinary (no se guarda otro archivo). */
+    static String thumb(String url, String contentType) {
+        if (url == null || contentType == null || !contentType.startsWith("image/")) return url;
+        int i = url.indexOf("/image/upload/");
+        if (!url.contains("res.cloudinary.com") || i < 0) return url;
+        int at = i + "/image/upload/".length();
+        return url.substring(0, at) + "c_fill,w_480,h_360,q_auto,f_auto/" + url.substring(at);
     }
 
     private void requireUploadPermission(StoredFile.Purpose purpose) {

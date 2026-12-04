@@ -10,6 +10,7 @@ import com.barbaro.api.common.Pagination;
 import com.barbaro.api.customers.Customer;
 import com.barbaro.api.customers.CustomerService;
 import com.barbaro.api.documents.LineSnapshot;
+import com.barbaro.api.documents.ComponentSnapshot;
 import com.barbaro.api.documents.PdfOptions;
 import com.barbaro.api.files.FileService;
 import com.barbaro.api.materials.Material;
@@ -78,12 +79,16 @@ public class QuotationService {
     private final AuditService audit;
     private final BusinessClock clock;
     private final ObjectMapper mapper;
+    private final QuotationItemComponentRepository componentRepo;
+    private final QuotationItemOptionRepository optionRepo;
 
     public QuotationService(QuotationRepository quotations, QuotationItemRepository items, CustomerService customers,
                             PricingService pricing, MaterialRepository materials, ProductImageRepository productImages,
                             OrderService orderService, OrderRepository orders, SettingsService settings,
                             DocumentSequenceService sequences, FileService files, AuditService audit, BusinessClock clock,
-                            ObjectMapper mapper) {
+                            ObjectMapper mapper, QuotationItemComponentRepository componentRepo, QuotationItemOptionRepository optionRepo) {
+        this.componentRepo = componentRepo;
+        this.optionRepo = optionRepo;
         this.quotations = quotations;
         this.items = items;
         this.customers = customers;
@@ -211,7 +216,11 @@ public class QuotationService {
         if (reqs.size() > 200) throw ApiException.field("items", "Una cotización admite como máximo 200 partidas.");
         Map<Long, QuotationItem> existing = items.findByQuotationIdOrderBySortOrderAscIdAsc(q.getId()).stream()
                 .collect(Collectors.toMap(QuotationItem::getId, x -> x));
+        Map<Long, List<QuotationItemComponent>> prevComponents = existing.isEmpty() ? Map.of()
+                : componentRepo.findByItemIdInOrderBySortOrderAscIdAsc(existing.keySet()).stream()
+                .collect(Collectors.groupingBy(QuotationItemComponent::getItemId));
         List<QuotationItem> result = new ArrayList<>();
+        Map<QuotationItem, Pending> fresh = new IdentityHashMap<>();
         int order = 1;
         boolean anyDiscount = false;
         for (ItemRequest r : reqs) {
@@ -221,15 +230,19 @@ public class QuotationService {
             QuotationItem prev = r.id() == null ? null : existing.get(r.id());
             if (r.id() != null && prev == null) throw ApiException.field("items", "Una partida no pertenece a esta cotización.");
             QuotationItem item;
-            if (prev != null && prev.getProductId().equals(r.productId()) && sameDimensions(prev, r.customDimensions())) {
-                item = prev; // conserva precio, costo y snapshot
+            List<QuotationItemComponent> prevComp = prev == null ? List.of() : prevComponents.getOrDefault(prev.getId(), List.of());
+            if (prev != null && prev.getProductId().equals(r.productId()) && sameDimensions(prev, r.customDimensions())
+                    && sameConfiguration(prev, prevComp, r)) {
+                checkFixedLabor(r.fixedLabor(), prevComp.stream().filter(x -> x.getKind() == ComponentSnapshot.Kind.LABOR)
+                        .map(x -> new LaborFact(x.getConcept(), x.getLabel(), x.getAmount())).toList(), order, prev.getBaseCode());
+                item = prev; // conserva precio, costo, configuración y snapshot
                 if (prev.getQuantity() != r.quantity() && prev.getQuantity() > 0) {
                     BigDecimal factor = BigDecimal.valueOf(r.quantity()).divide(BigDecimal.valueOf(prev.getQuantity()), 10, RoundingMode.HALF_UP);
                     prev.setSeparateFreight(Money.money(prev.getSeparateFreight().multiply(factor)));
                     prev.setSeparatePackaging(Money.money(prev.getSeparatePackaging().multiply(factor)));
                 }
             } else {
-                item = priceNewItem(q, r, order);
+                item = priceNewItem(q, r, order, fresh);
             }
             item.setSortOrder(order++);
             item.setQuantity(r.quantity());
@@ -245,7 +258,154 @@ public class QuotationService {
         }
         items.flush();
         items.saveAll(result);
+        saveFresh(fresh);
         recalcTotals(q, result);
+    }
+
+    /** Configuración calculada de una partida nueva, pendiente de guardar cuando la partida tenga id. */
+    private record Pending(List<QuotationItemComponent> components, List<QuotationItemOption> options) {}
+
+    private record LaborFact(String concept, String label, BigDecimal amount) {}
+
+    private void saveFresh(Map<QuotationItem, Pending> fresh) {
+        fresh.forEach((item, p) -> {
+            p.components().forEach(c -> c.setItemId(item.getId()));
+            p.options().forEach(o -> o.setItemId(item.getId()));
+            componentRepo.saveAll(p.components());
+            optionRepo.saveAll(p.options());
+        });
+        componentRepo.flush();
+    }
+
+    /**
+     * ¿La personalización pedida es la guardada? Sin selecciones/ajustes en la solicitud se conserva la configuración.
+     * Cambiar tela, madera, flete/emplaye ajustado o precio manual recalcula la partida.
+     */
+    private boolean sameConfiguration(QuotationItem prev, List<QuotationItemComponent> comp, ItemRequest r) {
+        if (r.selections() != null) {
+            Map<Long, Long> stored = new HashMap<>();
+            comp.stream().filter(c -> c.getKind() == ComponentSnapshot.Kind.OPTION && c.getOptionId() != null)
+                    .forEach(c -> stored.put(c.getOptionId(), c.getMaterialId()));
+            Map<Long, Long> requested = new HashMap<>();
+            r.selections().forEach(s -> requested.put(s.optionId(), s.materialId()));
+            if (!stored.equals(requested)) return false;
+        }
+        if (!sameCharge(r.freightAmount(), comp, ComponentSnapshot.Kind.FREIGHT)) return false;
+        if (!sameCharge(r.packagingAmount(), comp, ComponentSnapshot.Kind.PACKAGING)) return false;
+        boolean manual = isManual(prev.getPricingSnapshot());
+        if (r.manualUnitPrice() == null) return !manual;
+        return manual && r.manualUnitPrice().compareTo(prev.getUnitPrice()) == 0;
+    }
+
+    private static boolean sameCharge(BigDecimal requested, List<QuotationItemComponent> comp, ComponentSnapshot.Kind kind) {
+        if (requested == null) return true;
+        BigDecimal stored = comp.stream().filter(c -> c.getKind() == kind).map(ComponentSnapshot::getAmount).findFirst().orElse(BigDecimal.ZERO);
+        return stored.compareTo(requested) == 0;
+    }
+
+    /**
+     * La mano de obra fija no se modifica al cotizar. Si la solicitud la incluye (p. ej. una llamada directa a la API),
+     * debe coincidir exactamente con la del producto; de lo contrario se rechaza.
+     */
+    private static void checkFixedLabor(List<FixedLaborCheck> sent, List<LaborFact> actual, int position, String code) {
+        if (sent == null) return;
+        for (FixedLaborCheck s : sent) {
+            LaborFact match = actual.stream().filter(a -> a.concept().equals(s.concept().name())
+                    && (s.concept() != PricingModel.LaborConcept.OTHER || s.label() == null || s.label().trim().equalsIgnoreCase(a.label())))
+                    .findFirst().orElse(null);
+            boolean differs = match == null || s.amount() != null && (match.amount() == null || match.amount().compareTo(s.amount()) != 0);
+            if (differs) {
+                throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "FIXED_LABOR_LOCKED", "Partida " + position + " (" + code
+                        + "): la mano de obra fija no puede modificarse al cotizar. Cámbiala desde la ficha del producto.");
+            }
+        }
+    }
+
+    private boolean isManual(String json) {
+        if (json == null) return false;
+        try {
+            Map<String, Object> m = mapper.readValue(json, new TypeReference<>() {});
+            return Boolean.TRUE.equals(m.get("manual"));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Conceptos históricos y características comerciales de la partida, a partir del cálculo. */
+    private static Pending pending(PricingService.Calculation c) {
+        PricingModel.PricingResult r = c.result();
+        List<QuotationItemComponent> list = new ArrayList<>();
+        int o = 1;
+        for (PricingModel.LaborResult l : r.labor()) {
+            QuotationItemComponent x = new QuotationItemComponent();
+            x.setKind(ComponentSnapshot.Kind.LABOR);
+            x.setConcept(l.concept().name());
+            x.setLabel(l.label());
+            x.setSupplierId(l.supplierId());
+            x.setSupplierName(l.supplierName());
+            x.setAmount(l.amount());
+            x.setFixed(true);
+            x.setSortOrder(o++);
+            list.add(x);
+        }
+        List<QuotationItemOption> opts = new ArrayList<>();
+        for (PricingModel.OptionResult op : r.options()) {
+            if (op.materialId() == null) continue;
+            QuotationItemComponent x = new QuotationItemComponent();
+            x.setKind(ComponentSnapshot.Kind.OPTION);
+            x.setConcept(op.kind().name());
+            x.setOptionId(op.optionId());
+            x.setLabel(op.label());
+            x.setMaterialId(op.materialId());
+            x.setMaterialName(op.materialName());
+            x.setMaterialTypeName(op.typeName());
+            x.setQuantity(op.quantity());
+            x.setUnitCode(op.unitCode());
+            x.setUnitPrice(op.unitPrice());
+            x.setAmount(op.amount());
+            x.setSortOrder(o++);
+            list.add(x);
+            QuotationItemOption io = new QuotationItemOption();
+            io.setAttributeName(cut(op.label(), 80));
+            io.setOptionName(cut(op.materialName() + (op.typeName() == null ? "" : " · " + op.typeName()), 120));
+            io.setOptionCode(switch (op.kind()) { case FABRIC -> "TELA"; case WOOD -> "MADERA"; case MATERIAL -> "MAT"; });
+            io.setSortOrder(opts.size() + 1);
+            opts.add(io);
+        }
+        for (PricingModel.MaterialResult m : r.materials()) {
+            QuotationItemComponent x = new QuotationItemComponent();
+            x.setKind(ComponentSnapshot.Kind.MATERIAL);
+            x.setLabel(m.name());
+            x.setMaterialId(m.materialId());
+            x.setMaterialName(m.name());
+            x.setMaterialTypeName(m.typeName());
+            x.setQuantity(m.costBasis() == PricingModel.CostBasis.PER_PRODUCT ? null : m.quantity());
+            x.setUnitCode(m.costBasis() == PricingModel.CostBasis.PER_PRODUCT ? null : m.unitCode());
+            x.setUnitPrice(m.unitPrice());
+            x.setAmount(m.amount());
+            x.setSortOrder(o++);
+            list.add(x);
+        }
+        var cfg = c.configuration();
+        if (r.freightCost().signum() > 0) list.add(charge(ComponentSnapshot.Kind.FREIGHT, "Flete", r.freightCost(), r.freightMode(), cfg.freightOverride() != null, o++));
+        if (r.packagingCost().signum() > 0) list.add(charge(ComponentSnapshot.Kind.PACKAGING, "Emplaye", r.packagingCost(), r.packagingMode(), cfg.packagingOverride() != null, o++));
+        return new Pending(list, opts);
+    }
+
+    private static QuotationItemComponent charge(ComponentSnapshot.Kind kind, String label, BigDecimal amount, PricingModel.ChargeMode mode,
+                                                 boolean adjusted, int order) {
+        QuotationItemComponent x = new QuotationItemComponent();
+        x.setKind(kind);
+        x.setLabel(label);
+        x.setAmount(amount);
+        x.setChargeMode(mode.name());
+        x.setAdjusted(adjusted);
+        x.setSortOrder(order);
+        return x;
+    }
+
+    private static String cut(String s, int max) {
+        return s == null ? "" : s.length() > max ? s.substring(0, max - 1) + "…" : s;
     }
 
     private static void applyLine(QuotationItem item) {
@@ -276,13 +436,20 @@ public class QuotationService {
     }
 
     /** Calcula con el motor y construye el snapshot histórico de la partida. */
-    private QuotationItem priceNewItem(Quotation q, ItemRequest r, int position) {
+    private QuotationItem priceNewItem(Quotation q, ItemRequest r, int position, Map<QuotationItem, Pending> sink) {
         PricingService.Calculation c = pricing.compute(new PricingDtos.CalculateRequest(r.productId(), r.quantity(), null, null,
-                q.isApplyTax(), r.customDimensions()));
+                q.isApplyTax(), r.customDimensions(), r.selections(), r.freightAmount(), r.packagingAmount()));
         PricingModel.PricingResult res = c.result();
         Product p = c.product();
-        if (!res.valid()) {
-            String msg = res.errors().stream().map(PricingModel.Issue::message).collect(Collectors.joining(" "));
+        checkFixedLabor(r.fixedLabor(), res.labor().stream().map(l -> new LaborFact(l.concept().name(), l.label(), l.amount())).toList(),
+                position, p.getBaseCode());
+        boolean manual = r.manualUnitPrice() != null;
+        if (manual) CurrentUser.require(Perms.PRICING_MANAGE);
+        // Con precio manual sólo se toleran los faltantes de precio comercial; los costos pendientes siguen bloqueando.
+        List<PricingModel.Issue> blocking = res.errors().stream().filter(e -> !manual || !Set.of("MISSING_MARKUP", "INVALID_MARGIN",
+                "BASE_PRICE_PENDING", "DEFAULT_CONFIG_PENDING", "INVALID_PRICE").contains(e.code())).toList();
+        if (!blocking.isEmpty()) {
+            String msg = blocking.stream().map(PricingModel.Issue::message).collect(Collectors.joining(" "));
             throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "PRICING_INCOMPLETE", "Partida " + position + " (" + p.getBaseCode() + "): " + msg);
         }
         QuotationItem it = new QuotationItem();
@@ -295,17 +462,21 @@ public class QuotationService {
         Long imageId = productImages.findByProductIdInAndMainTrue(List.of(p.getId())).stream().findFirst().map(ProductImage::getFileId).orElse(null);
         it.setImageFileId(imageId);
         it.setImageUrl(imageId == null ? null : Optional.ofNullable(files.dto(imageId)).map(FileService.FileDto::url).orElse(null));
-        it.setUnitPrice(res.unitPrice());
+        it.setUnitPrice(manual ? Money.money(r.manualUnitPrice()) : res.unitPrice());
         it.setUnitCost(res.totalCost());
         it.setSeparateFreight(res.separateFreight());
         it.setSeparatePackaging(res.separatePackaging());
-        it.setPricingSnapshot(toJson(Map.of("steps", res.steps(), "quantityAtPricing", res.quantity())));
+        List<PricingModel.Step> steps = new ArrayList<>(res.steps());
+        if (manual) steps.add(new PricingModel.Step("PRICE", "Precio unitario manual", "Capturado en la partida (sustituye al calculado)", Money.money(r.manualUnitPrice())));
+        it.setPricingSnapshot(toJson(Map.of("steps", steps, "quantityAtPricing", res.quantity(), "manual", manual,
+                "pricingMode", res.pricingMode().name())));
         it.setDiscountValue(BigDecimal.ZERO);
         it.setGrossAmount(BigDecimal.ZERO);
         it.setNetAmount(BigDecimal.ZERO);
         it.setQuantity(res.quantity());
         it.setSnapshot(snapshot(p, c.composition(), res));
         it.setDimensionsText(res.custom() == null ? Dimensions.of(p) : Dimensions.of(res.custom().requestedDimensions(), res.custom().unit()));
+        sink.put(it, pending(c));
         return it;
     }
 
@@ -391,11 +562,23 @@ public class QuotationService {
         Quotation q = quotations.findForUpdate(id).orElseThrow(() -> ApiException.notFound("La cotización"));
         requireDraft(q);
         List<QuotationItem> old = items.findByQuotationIdOrderBySortOrderAscIdAsc(id);
+        Map<Long, List<QuotationItemComponent>> comps = old.isEmpty() ? Map.of()
+                : componentRepo.findByItemIdInOrderBySortOrderAscIdAsc(old.stream().map(QuotationItem::getId).toList()).stream()
+                .collect(Collectors.groupingBy(QuotationItemComponent::getItemId));
         List<QuotationItem> priced = new ArrayList<>();
+        Map<QuotationItem, Pending> fresh = new IdentityHashMap<>();
         int order = 1;
         for (QuotationItem src : old) {
+            // Se conserva la personalización (tela, madera, flete/emplaye ajustados, precio manual) y se recalculan importes vigentes.
+            List<QuotationItemComponent> cc = comps.getOrDefault(src.getId(), List.of());
+            List<PricingDtos.SelectionRequest> sel = cc.stream().filter(x -> x.getKind() == ComponentSnapshot.Kind.OPTION && x.getOptionId() != null)
+                    .map(x -> new PricingDtos.SelectionRequest(x.getOptionId(), x.getMaterialId())).toList();
+            BigDecimal freight = cc.stream().filter(x -> x.getKind() == ComponentSnapshot.Kind.FREIGHT && x.isAdjusted()).map(ComponentSnapshot::getAmount).findFirst().orElse(null);
+            BigDecimal packaging = cc.stream().filter(x -> x.getKind() == ComponentSnapshot.Kind.PACKAGING && x.isAdjusted()).map(ComponentSnapshot::getAmount).findFirst().orElse(null);
+            BigDecimal manualPrice = isManual(src.getPricingSnapshot()) ? src.getUnitPrice() : null;
             QuotationItem it = priceNewItem(q, new ItemRequest(null, src.getProductId(), src.getQuantity(), src.getDiscountType(),
-                    src.getDiscountValue(), customRequest(src.getSnapshot()), null), order);
+                    src.getDiscountValue(), customRequest(src.getSnapshot()), null, sel.isEmpty() ? null : sel, freight, packaging,
+                    manualPrice, null), order, fresh);
             it.setSortOrder(order++);
             it.setQuantity(src.getQuantity());
             it.setDiscountType(src.getDiscountType());
@@ -415,6 +598,7 @@ public class QuotationService {
         items.deleteAll(old);
         items.flush();
         items.saveAll(priced);
+        saveFresh(fresh);
         recalcTotals(q, priced);
         audit.record("QUOTATION_PRICES_REFRESHED", "QUOTATION", id, "Actualizó precios del borrador " + q.getFolio()
                 + (changes.isEmpty() ? " (sin cambios)" : " (" + changes.size() + " partidas cambiaron)"));
@@ -584,7 +768,24 @@ public class QuotationService {
             n.setTotalCost(s.getTotalCost());
             n.setPricingSnapshot(s.getPricingSnapshot());
             n.setSnapshot(s.getSnapshot() == null ? new LineSnapshot() : s.getSnapshot().copy());
-            items.save(n);
+            items.saveAndFlush(n);
+            for (QuotationItemComponent c : componentRepo.findByItemIdOrderBySortOrderAscIdAsc(s.getId())) {
+                QuotationItemComponent x = new QuotationItemComponent();
+                x.copyFrom(c);
+                x.setItemId(n.getId());
+                componentRepo.save(x);
+            }
+            for (QuotationItemOption o : optionRepo.findByItemIdInOrderBySortOrderAscIdAsc(List.of(s.getId()))) {
+                QuotationItemOption x = new QuotationItemOption();
+                x.setItemId(n.getId());
+                x.setAttributeId(o.getAttributeId());
+                x.setOptionId(o.getOptionId());
+                x.setAttributeName(o.getAttributeName());
+                x.setOptionName(o.getOptionName());
+                x.setOptionCode(o.getOptionCode());
+                x.setSortOrder(o.getSortOrder());
+                optionRepo.save(x);
+            }
         }
     }
 
@@ -678,14 +879,28 @@ public class QuotationService {
         boolean costs = CurrentUser.has(Perms.COSTS_VIEW);
         boolean profits = CurrentUser.has(Perms.PROFITS_VIEW);
         List<QuotationItem> list = items.findByQuotationIdOrderBySortOrderAscIdAsc(q.getId());
+        List<Long> itemIds = list.stream().map(QuotationItem::getId).toList();
+        Map<Long, List<QuotationItemComponent>> comps = itemIds.isEmpty() ? Map.of()
+                : componentRepo.findByItemIdInOrderBySortOrderAscIdAsc(itemIds).stream().collect(Collectors.groupingBy(QuotationItemComponent::getItemId));
+        Map<Long, List<QuotationItemOption>> opts = itemIds.isEmpty() ? Map.of()
+                : optionRepo.findByItemIdInOrderBySortOrderAscIdAsc(itemIds).stream().collect(Collectors.groupingBy(QuotationItemOption::getItemId));
         List<ItemDto> itemDtos = list.stream().map(i -> {
             LineSnapshot s = i.getSnapshot();
+            List<QuotationItemComponent> cc = comps.getOrDefault(i.getId(), List.of());
+            List<OptionTextDto> ot = opts.getOrDefault(i.getId(), List.of()).stream().map(o -> new OptionTextDto(o.getAttributeName(), o.getOptionName())).toList();
+            List<ComponentDto> cdtos = cc.stream().map(c -> componentDto(c, costs)).toList();
+            List<PricingDtos.SelectionRequest> sel = cc.stream().filter(c -> c.getKind() == ComponentSnapshot.Kind.OPTION && c.getOptionId() != null)
+                    .map(c -> new PricingDtos.SelectionRequest(c.getOptionId(), c.getMaterialId())).toList();
+            BigDecimal fr = cc.stream().filter(c -> c.getKind() == ComponentSnapshot.Kind.FREIGHT && c.isAdjusted()).map(ComponentSnapshot::getAmount).findFirst().orElse(null);
+            BigDecimal pk = cc.stream().filter(c -> c.getKind() == ComponentSnapshot.Kind.PACKAGING && c.isAdjusted()).map(ComponentSnapshot::getAmount).findFirst().orElse(null);
+            String optionsText = ot.isEmpty() ? null : ot.stream().map(o -> o.label() + ": " + o.value()).collect(Collectors.joining(" · "));
             return new ItemDto(i.getId(), i.getSortOrder(), i.getProductId(), i.getCategoryName(), i.getBaseCode(), i.getImageFileId(),
                     i.getImageUrl(), i.getDescription(), i.getDimensionsText(), s == null ? null : s.getMaterialsText(),
                     s == null ? null : s.getManufacturingTimeText(), s != null && s.isCustomDimensions(),
                     customDto(s, costs, i.getDimensionsText()), i.getQuantity(), i.getUnitPrice(), i.getDiscountType(), i.getDiscountValue(),
                     i.getDiscountAmount(), i.getGrossAmount(), i.getNetAmount(), i.getSeparateFreight(), i.getSeparatePackaging(),
-                    costs ? i.getUnitCost() : null, costs ? i.getTotalCost() : null, costs ? steps(i.getPricingSnapshot()) : null);
+                    costs ? i.getUnitCost() : null, costs ? i.getTotalCost() : null, costs ? steps(i.getPricingSnapshot()) : null,
+                    ot, cdtos, sel, fr == null ? null : Money.money(fr), pk == null ? null : Money.money(pk), isManual(i.getPricingSnapshot()), optionsText);
         }).toList();
         Long rootId = q.getRootId() != null ? q.getRootId() : q.getId();
         List<RevisionRef> revs = new ArrayList<>();
@@ -704,6 +919,20 @@ public class QuotationService {
                 allowedActions(q, order != null), PdfOptions.parse(mapper, q.getPdfOptions()), q.getIssuedAt(), q.getSentAt(),
                 q.getAcceptedAt(), q.getRejectedAt(), q.getCancelledAt(), q.getStatusReason(), q.getCreatedAt(), q.getUpdatedAt(),
                 q.getVersion());
+    }
+
+    /** Sin COSTS_VIEW sólo se muestran importes comerciales (flete/emplaye cobrados aparte). */
+    public static ComponentDto componentDto(ComponentSnapshot c, boolean costs) {
+        boolean commercial = (c.getKind() == ComponentSnapshot.Kind.FREIGHT || c.getKind() == ComponentSnapshot.Kind.PACKAGING)
+                && "SEPARATE_CHARGE".equals(c.getChargeMode());
+        boolean show = costs || commercial;
+        return new ComponentDto(c.getKind().name(), c.getConcept(), c.getOptionId(), c.getLabel(), c.getMaterialId(), c.getMaterialName(),
+                c.getMaterialTypeName(), costs ? c.getSupplierName() : null, c.getQuantity(), c.getUnitCode(), costs ? money(c.getUnitPrice()) : null,
+                show ? money(c.getAmount()) : null, c.getChargeMode(), c.isFixed(), c.isAdjusted());
+    }
+
+    private static BigDecimal money(BigDecimal v) {
+        return v == null ? null : Money.money(v);
     }
 
     private List<String> allowedActions(Quotation q, boolean hasOrder) {

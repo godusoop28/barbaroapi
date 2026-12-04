@@ -31,7 +31,23 @@ public final class QuotationDtos {
                           String manufacturingTimeText, boolean customDimensions, CustomLineDto custom, int quantity,
                           BigDecimal unitPrice, String discountType, BigDecimal discountValue, BigDecimal discountAmount,
                           BigDecimal grossAmount, BigDecimal netAmount, BigDecimal separateFreight, BigDecimal separatePackaging,
-                          BigDecimal unitCost, BigDecimal totalCost, List<PricingModel.Step> pricingSteps) {}
+                          BigDecimal unitCost, BigDecimal totalCost, List<PricingModel.Step> pricingSteps,
+                          List<OptionTextDto> options, List<ComponentDto> components, List<PricingDtos.SelectionRequest> selections,
+                          BigDecimal freightAmount, BigDecimal packagingAmount, boolean manualPrice, String optionsText) {}
+
+    /** Característica elegida de la partida (comercial: aparece en PDF y pedido). */
+    public record OptionTextDto(String label, String value) {}
+
+    /**
+     * Concepto histórico de la partida. Importes (unitPrice/amount) sólo con COSTS_VIEW, salvo flete/emplaye cobrados aparte.
+     * fixed = mano de obra fija (no modificable); adjusted = importe ajustado en la partida.
+     */
+    public record ComponentDto(String kind, String concept, Long optionId, String label, Long materialId, String materialName,
+                               String materialTypeName, String supplierName, BigDecimal quantity, String unitCode, BigDecimal unitPrice,
+                               BigDecimal amount, String chargeMode, boolean fixed, boolean adjusted) {}
+
+    /** Mano de obra fija que el cliente cree vigente. Si se envía y no coincide con la del producto, se rechaza. */
+    public record FixedLaborCheck(@NotNull PricingModel.LaborConcept concept, @Size(max = 120) String label, BigDecimal amount) {}
 
     public record CustomerRef(Long id, String name, String whatsapp, String email) {}
 
@@ -58,7 +74,18 @@ public final class QuotationDtos {
                               @Pattern(regexp = "PERCENT|AMOUNT") String discountType,
                               @DecimalMin(value = "0", message = "El descuento no puede ser negativo.") BigDecimal discountValue,
                               @Valid PricingDtos.CustomDimensionsRequest customDimensions,
-                              @Size(max = 2000) String description) {}
+                              @Size(max = 2000) String description,
+                              @Valid @Size(max = 50) List<PricingDtos.SelectionRequest> selections,
+                              @DecimalMin(value = "0", message = "El flete no puede ser negativo.") BigDecimal freightAmount,
+                              @DecimalMin(value = "0", message = "El emplaye no puede ser negativo.") BigDecimal packagingAmount,
+                              @DecimalMin(value = "0.01", message = "El precio manual debe ser mayor a cero.")
+                              @Digits(integer = 12, fraction = 2, message = "Usa máximo dos decimales.") BigDecimal manualUnitPrice,
+                              @Valid @Size(max = 20) List<FixedLaborCheck> fixedLabor) {
+        public ItemRequest(Long id, Long productId, Integer quantity, String discountType, BigDecimal discountValue,
+                           PricingDtos.CustomDimensionsRequest customDimensions, String description) {
+            this(id, productId, quantity, discountType, discountValue, customDimensions, description, null, null, null, null, null);
+        }
+    }
 
     /** Sin flete/embalaje manuales (se toman de los productos) y con IVA por interruptor. */
     public record QuotationRequest(@NotNull(message = "Selecciona el cliente.") Long customerId,

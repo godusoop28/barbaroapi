@@ -24,7 +24,7 @@ public final class OrderDtos {
                                String optionsText, String dimensionsText, String materialsText, String manufacturingTimeText,
                                String imageUrl, boolean customDimensions, QuotationDtos.CustomLineDto custom, int quantity,
                                BigDecimal unitPrice, BigDecimal grossAmount, BigDecimal discountAmount, BigDecimal netAmount,
-                               BigDecimal unitCost) {}
+                               BigDecimal unitCost, List<QuotationDtos.ComponentDto> components) {}
 
     public record AssignmentDto(Long id, Long supplierId, String supplierName, String description, BigDecimal agreedCost,
                                 BigDecimal advanceRequired, BigDecimal totalPaid, BigDecimal balance, BigDecimal advancePending,

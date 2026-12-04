@@ -48,7 +48,7 @@ public final class QuotationCalculator {
         BigDecimal general = discount(productsNet, generalType, generalValue, "generalDiscountValue");
         BigDecimal f = Money.money(freight);
         BigDecimal p = Money.money(packaging);
-        if (f.signum() < 0 || p.signum() < 0) throw ApiException.field("freightAmount", "El flete y el embalaje no pueden ser negativos.");
+        if (f.signum() < 0 || p.signum() < 0) throw ApiException.field("freightAmount", "El flete y el emplaye no pueden ser negativos.");
         BigDecimal afterDiscount = productsNet.subtract(general);
         BigDecimal taxBase = afterDiscount.add(chargesTaxable ? f.add(p) : BigDecimal.ZERO);
         BigDecimal tax = Money.money(taxBase.multiply(Money.nz(taxRate)).divide(Money.HUNDRED, 10, RoundingMode.HALF_UP));

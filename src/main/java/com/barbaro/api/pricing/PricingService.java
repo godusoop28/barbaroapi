@@ -8,19 +8,18 @@ import com.barbaro.api.common.Codes;
 import com.barbaro.api.common.Money;
 import com.barbaro.api.common.PageResponse;
 import com.barbaro.api.common.Pagination;
+import com.barbaro.api.files.FileService;
 import com.barbaro.api.materials.Material;
 import com.barbaro.api.materials.MaterialRepository;
 import com.barbaro.api.materials.MaterialType;
 import com.barbaro.api.materials.MaterialTypeRepository;
-import com.barbaro.api.products.Dimensions;
-import com.barbaro.api.products.Product;
-import com.barbaro.api.products.ProductMaterial;
-import com.barbaro.api.products.ProductMaterialRepository;
-import com.barbaro.api.products.ProductRepository;
+import com.barbaro.api.products.*;
 import com.barbaro.api.security.CurrentUser;
 import com.barbaro.api.security.Perms;
 import com.barbaro.api.settings.CompanySettings;
 import com.barbaro.api.settings.SettingsService;
+import com.barbaro.api.suppliers.Supplier;
+import com.barbaro.api.suppliers.SupplierRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -33,14 +32,16 @@ import static com.barbaro.api.pricing.PricingDtos.*;
 import static com.barbaro.api.pricing.PricingModel.*;
 
 /**
- * Carga desde PostgreSQL la composición del producto, los materiales y sus reglas, y delega en el motor
- * (fuente de verdad de todos los cálculos). Filtra la respuesta según los permisos del usuario.
+ * Carga desde PostgreSQL la configuración del producto (mano de obra fija, materiales fijos, opciones
+ * personalizables, flete y emplaye), valida la personalización solicitada y delega en el motor (fuente de verdad
+ * de todos los cálculos). Filtra la respuesta según los permisos del usuario.
  */
 @Service
 public class PricingService {
     public static final String ESTIMATE_NOTICE = "Medidas especiales: el costo es una estimación proporcional basada en la medida original, no una cotización confirmada por el proveedor.";
     private static final Set<RuleType> ACTIVE_RULE_TYPES = EnumSet.of(RuleType.UNIT_PRICE, RuleType.PERCENTAGE, RuleType.FIXED_AMOUNT,
             RuleType.PER_UNIT, RuleType.NO_CHANGE);
+    private static final int MAX_CANDIDATES = 400;
 
     private final PricingEngine engine;
     private final PricingRuleRepository rules;
@@ -48,57 +49,183 @@ public class PricingService {
     private final MaterialTypeRepository types;
     private final ProductRepository products;
     private final ProductMaterialRepository composition;
+    private final ProductLaborRepository laborRepo;
+    private final ProductOptionRepository optionRepo;
+    private final ProductImageRepository images;
+    private final SupplierRepository suppliers;
     private final CategoryRepository categories;
     private final SettingsService settings;
+    private final FileService files;
     private final AuditService audit;
 
     public PricingService(PricingEngine engine, PricingRuleRepository rules, MaterialRepository materials, MaterialTypeRepository types,
-                          ProductRepository products, ProductMaterialRepository composition, CategoryRepository categories,
-                          SettingsService settings, AuditService audit) {
+                          ProductRepository products, ProductMaterialRepository composition, ProductLaborRepository laborRepo,
+                          ProductOptionRepository optionRepo, ProductImageRepository images, SupplierRepository suppliers,
+                          CategoryRepository categories, SettingsService settings, FileService files, AuditService audit) {
         this.engine = engine;
         this.rules = rules;
         this.materials = materials;
         this.types = types;
         this.products = products;
         this.composition = composition;
+        this.laborRepo = laborRepo;
+        this.optionRepo = optionRepo;
+        this.images = images;
+        this.suppliers = suppliers;
         this.categories = categories;
         this.settings = settings;
+        this.files = files;
         this.audit = audit;
+    }
+
+    // =================================================================== configuración del producto
+
+    /** Opción resuelta: la opción del producto, el material elegido (o null) y su línea para el motor. */
+    public record ResolvedOption(ProductOption option, Material material, String typeName, OptionChoice choice) {}
+
+    /**
+     * Configuración de una partida: mano de obra fija (no modificable), materiales fijos, opciones con el material elegido,
+     * las mismas opciones con su predeterminado (para el precio base) y los ajustes de flete y emplaye.
+     */
+    public record Configuration(List<ProductLabor> laborEntities, List<LaborLine> labor, List<MaterialLine> materials,
+                                List<ResolvedOption> options, List<OptionChoice> defaults, BigDecimal freightOverride,
+                                BigDecimal packagingOverride, Map<Long, String> supplierNames) {
+        public List<OptionChoice> choices() {
+            return options.stream().map(ResolvedOption::choice).toList();
+        }
+    }
+
+    /** Carga la configuración vigente con los predeterminados (ficha, listados). */
+    public Configuration defaultConfiguration(Product p, List<ProductMaterial> comp) {
+        return configuration(p, comp, null, null, null);
+    }
+
+    /**
+     * Valida la personalización solicitada: la opción debe pertenecer al producto y el material debe ser compatible
+     * (lista explícita o tipo permitido, y activo). Flete/emplaye sólo se ajustan si el producto lo permite.
+     */
+    public Configuration configuration(Product p, List<ProductMaterial> comp, List<SelectionRequest> selections,
+                                       BigDecimal freightAmount, BigDecimal packagingAmount) {
+        List<ProductLabor> laborEntities = laborRepo.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
+        List<ProductOption> opts = optionRepo.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
+        Map<Long, Long> chosen = new HashMap<>();
+        if (selections != null) {
+            Set<Long> ids = opts.stream().map(ProductOption::getId).collect(Collectors.toSet());
+            for (SelectionRequest s : selections) {
+                if (s == null) continue;
+                if (!ids.contains(s.optionId())) throw ApiException.field("selections", "Una opción seleccionada no pertenece al producto " + p.getBaseCode() + ".");
+                if (chosen.put(s.optionId(), s.materialId()) != null) throw ApiException.field("selections", "Una opción está repetida en la personalización.");
+            }
+        }
+        Set<Long> materialIds = new HashSet<>();
+        comp.forEach(pm -> materialIds.add(pm.getMaterialId()));
+        for (ProductOption o : opts) {
+            if (o.getDefaultMaterialId() != null) materialIds.add(o.getDefaultMaterialId());
+            Long c = chosen.get(o.getId());
+            if (c != null) materialIds.add(c);
+        }
+        Map<Long, Material> mats = materials.findAllById(materialIds).stream().collect(Collectors.toMap(Material::getId, Function.identity()));
+        Map<Long, String> typeNames = types.findAll().stream().collect(Collectors.toMap(MaterialType::getId, MaterialType::getName));
+        Map<Long, PricingRule> ruleByMaterial = rulesFor(p.getId(), materialIds);
+
+        Map<Long, String> supplierNames = suppliers.findAllById(laborEntities.stream().map(ProductLabor::getSupplierId).filter(Objects::nonNull)
+                .collect(Collectors.toSet())).stream().collect(Collectors.toMap(Supplier::getId, Supplier::getTradeName));
+        List<LaborLine> labor = laborEntities.stream().map(l -> new LaborLine(l.getConcept(), l.getLabel(), l.getAmount(), l.getSupplierId(),
+                l.getSupplierId() == null ? null : supplierNames.get(l.getSupplierId()))).toList();
+
+        List<ResolvedOption> resolved = new ArrayList<>();
+        List<OptionChoice> defaults = new ArrayList<>();
+        for (ProductOption o : opts) {
+            Long selectedId = chosen.getOrDefault(o.getId(), o.getDefaultMaterialId());
+            Material selected = selectedId == null ? null : mats.get(selectedId);
+            if (selectedId != null && selected == null) throw ApiException.field("selections", "Un material seleccionado no existe.");
+            if (selected != null && chosen.containsKey(o.getId())) {
+                if (!compatible(o, selected)) {
+                    throw ApiException.field("selections", "«" + selected.getName() + "» no es compatible con " + o.getLabel().toLowerCase(Locale.ROOT)
+                            + " del producto " + p.getBaseCode() + ".");
+                }
+                if (!selected.isActive() && !selected.getId().equals(o.getDefaultMaterialId())) {
+                    throw ApiException.field("selections", "El material «" + selected.getName() + "» está inactivo.");
+                }
+            }
+            resolved.add(new ResolvedOption(o, selected, selected == null ? null : typeNames.get(selected.getMaterialTypeId()),
+                    choice(o, selected, typeNames, ruleByMaterial)));
+            Material def = o.getDefaultMaterialId() == null ? null : mats.get(o.getDefaultMaterialId());
+            defaults.add(choice(o, def, typeNames, ruleByMaterial));
+        }
+
+        BigDecimal freight = override("Flete", freightAmount, p.getFreightCost(), p.isFreightAdjustable());
+        BigDecimal packaging = override("Emplaye", packagingAmount, p.getPackagingCost(), p.isPackagingAdjustable());
+        return new Configuration(laborEntities, labor, lines(comp, mats, typeNames, ruleByMaterial), resolved, defaults, freight, packaging, supplierNames);
+    }
+
+    /** ¿El material es elegible para la opción? Lista explícita (si existe) o tipo de material permitido. */
+    public static boolean compatible(ProductOption o, Material m) {
+        if (!o.getMaterials().isEmpty()) return o.material(m.getId()) != null;
+        return o.getTypeIds().contains(m.getMaterialTypeId());
+    }
+
+    private static BigDecimal override(String label, BigDecimal requested, BigDecimal productAmount, boolean adjustable) {
+        if (requested == null) return null;
+        if (requested.signum() < 0) throw ApiException.field(label.equals("Flete") ? "freightAmount" : "packagingAmount", label + ": el importe no puede ser negativo.");
+        if (!adjustable && Money.nz(productAmount).compareTo(requested) != 0) {
+            throw ApiException.business(label.equals("Flete") ? "FREIGHT_LOCKED" : "PACKAGING_LOCKED",
+                    label + ": el producto no permite ajustar este importe al cotizar. Modifícalo desde la ficha del producto.");
+        }
+        return adjustable ? requested : null;
+    }
+
+    private static OptionChoice choice(ProductOption o, Material m, Map<Long, String> typeNames, Map<Long, PricingRule> rules) {
+        if (m == null) return new OptionChoice(o.getId(), o.getKind(), o.getLabel(), o.getPricing(), o.isRequired(), null);
+        String typeName = typeNames.get(m.getMaterialTypeId());
+        MaterialLine line;
+        if (o.getPricing() == OptionPricing.PER_PRODUCT) {
+            ProductOption.OptionMaterial om = o.material(m.getId());
+            line = new MaterialLine(m.getId(), m.getName(), typeName, null, null, null, o.getScaling(), null, m.isActive(), null,
+                    CostBasis.PER_PRODUCT, om == null ? null : om.getProductCost());
+        } else {
+            PricingRule r = rules.get(m.getId());
+            String unit = o.getUnitCode() != null ? o.getUnitCode() : m.getUnitCode();
+            line = new MaterialLine(m.getId(), m.getName(), typeName, unit, m.getUnitCode(), o.getQuantity(), o.getScaling(), m.getUnitPrice(),
+                    m.isActive(), r == null ? null : r.toData(), CostBasis.PER_UNIT, null);
+        }
+        return new OptionChoice(o.getId(), o.getKind(), o.getLabel(), o.getPricing(), o.isRequired(), line);
+    }
+
+    private PricingInput input(Product p, Configuration c, CustomRequest custom, boolean applyTax, int qty, DiscountType dType, BigDecimal dValue) {
+        CompanySettings s = settings.entity();
+        return new PricingInput(productData(p), c.materials(), custom, strategy(s.getMarkupStrategy()), s.getMarkupPercent(), applyTax,
+                s.getTaxRate(), qty, dType, dValue, c.labor(), c.choices(), c.defaults(), c.freightOverride(), c.packagingOverride());
     }
 
     // =================================================================== cálculo
 
     /** baseline: cálculo a medidas originales (sólo cuando se solicitaron medidas personalizadas). */
     public record Calculation(Product product, Category category, List<ProductMaterial> composition, PricingResult result,
-                              PricingResult baseline) {}
+                              PricingResult baseline, Configuration configuration) {}
 
     @Transactional(readOnly = true)
     public Calculation compute(CalculateRequest req) {
         Product p = products.findById(req.productId()).orElseThrow(() -> ApiException.notFound("El producto"));
         List<ProductMaterial> comp = composition.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
-        CompanySettings s = settings.entity();
         boolean applyTax = req.applyTax() == null || req.applyTax();
         int qty = req.quantity() == null ? 1 : req.quantity();
-        List<MaterialLine> lines = lines(p.getId(), comp);
+        Configuration cfg = configuration(p, comp, req.selections(), req.freightAmount(), req.packagingAmount());
         CustomRequest custom = req.customDimensions() == null ? null : req.customDimensions().toModel();
-        PricingResult result = engine.calculate(new PricingInput(productData(p), lines, custom, strategy(s.getMarkupStrategy()),
-                s.getMarkupPercent(), applyTax, s.getTaxRate(), qty, req.discountType(), req.discountValue()));
-        PricingResult baseline = custom == null ? null : engine.calculate(new PricingInput(productData(p), lines, null,
-                strategy(s.getMarkupStrategy()), s.getMarkupPercent(), applyTax, s.getTaxRate(), 1, null, null));
+        PricingResult result = engine.calculate(input(p, cfg, custom, applyTax, qty, req.discountType(), req.discountValue()));
+        PricingResult baseline = custom == null ? null : engine.calculate(input(p, cfg, null, applyTax, 1, null, null));
         if (!p.isActive()) {
             List<Issue> errs = new ArrayList<>(result.errors());
             errs.add(0, new Issue("PRODUCT_INACTIVE", "El producto " + p.getBaseCode() + " está inactivo.", null));
             result = withErrors(result, errs);
         }
-        return new Calculation(p, categories.findById(p.getCategoryId()).orElse(null), comp, result, baseline);
+        return new Calculation(p, categories.findById(p.getCategoryId()).orElse(null), comp, result, baseline, cfg);
     }
 
-    /** Resumen a medidas originales (ficha de producto, listados). */
+    /** Resumen a medidas originales con la configuración predeterminada (ficha de producto, listados). */
     @Transactional(readOnly = true)
     public PricingResult summary(Product p, List<ProductMaterial> comp) {
-        CompanySettings s = settings.entity();
-        return engine.calculate(new PricingInput(productData(p), lines(p.getId(), comp), null, strategy(s.getMarkupStrategy()),
-                s.getMarkupPercent(), false, s.getTaxRate(), 1, null, null));
+        return engine.calculate(input(p, defaultConfiguration(p, comp), null, false, 1, null, null));
     }
 
     @Transactional(readOnly = true)
@@ -127,7 +254,31 @@ public class PricingService {
                 c.category() == null ? null : c.category().getName(), Dimensions.of(p), Dimensions.manufacturingTime(p),
                 customDto(cr), original, r.unitPrice(), diff, r.quantity(), r.grossAmount(), r.discountAmount(), r.netAmount(),
                 r.applyTax(), r.taxRate(), r.taxAmount(), r.total(), r.separateFreight(), r.separatePackaging(), steps, cost,
-                cr == null ? null : ESTIMATE_NOTICE);
+                cr == null ? null : ESTIMATE_NOTICE, r.pricingMode(), r.basePrice(), r.personalizationAdjustment(),
+                laborDtos(r.labor(), costs), costs ? r.laborCost() : null, optionDtos(r.options(), costs),
+                charge(r.freightMode(), r.freightCost(), p.getFreightCost(), p.isFreightAdjustable(), costs),
+                charge(r.packagingMode(), r.packagingCost(), p.getPackagingCost(), p.isPackagingAdjustable(), costs), costs);
+    }
+
+    public static List<LaborLineDto> laborDtos(List<LaborResult> list, boolean costs) {
+        return list.stream().map(l -> new LaborLineDto(l.concept(), l.label(), l.supplierName(), costs ? l.amount() : null, l.pending())).toList();
+    }
+
+    public static List<OptionLineDto> optionDtos(List<OptionResult> list, boolean costs) {
+        return list.stream().map(o -> new OptionLineDto(o.optionId(), o.kind(), o.label(), o.materialId(), o.materialName(), o.typeName(),
+                o.quantity(), o.unitCode(), costs ? o.unitPrice() : null, costs ? o.amount() : null, o.pending())).toList();
+    }
+
+    /** El importe de un cargo independiente es comercial; incluido o absorbido es un costo interno. */
+    public static ChargeDto charge(ChargeMode mode, BigDecimal amount, BigDecimal productAmount, boolean adjustable, boolean costs) {
+        boolean visible = costs || mode == ChargeMode.SEPARATE_CHARGE;
+        boolean adjusted = amount != null && Money.nz(productAmount).compareTo(Money.nz(amount)) != 0;
+        String description = switch (mode) {
+            case IN_COST -> "Incluido en el precio del producto (no se cobra aparte)";
+            case SEPARATE_CHARGE -> "Se cobra como cargo independiente en la cotización";
+            case ABSORBED -> "Absorbido por Barbaro (no se cobra)";
+        };
+        return new ChargeDto(mode, visible ? Money.money(amount) : null, visible ? Money.money(productAmount) : null, adjustable, adjusted, description);
     }
 
     public static CustomDimensionsDto customDto(CustomResult cr) {
@@ -136,6 +287,78 @@ public class PricingService {
                 cr.method(), Dimensions.of(cr.originalDimensions(), cr.unit()), Dimensions.of(cr.requestedDimensions(), cr.unit()),
                 cr.requestedDimensions());
     }
+
+    // =================================================================== configurador para cotizar
+
+    /**
+     * Lo que necesita la ventana de personalización: mano de obra fija (bloqueada), opciones habilitadas con sus materiales
+     * compatibles (clasificación, fotografía, consumo, importe y diferencia de precio comercial), flete y emplaye.
+     */
+    @Transactional(readOnly = true)
+    public ConfiguratorDto configurator(Long productId, boolean applyTax) {
+        boolean costs = CurrentUser.has(Perms.COSTS_VIEW);
+        Product p = products.findById(productId).orElseThrow(() -> ApiException.notFound("El producto"));
+        List<ProductMaterial> comp = composition.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
+        Configuration cfg = defaultConfiguration(p, comp);
+        PricingResult def = engine.calculate(input(p, cfg, null, false, 1, null, null));
+        Map<Long, String> typeNames = types.findAll().stream().collect(Collectors.toMap(MaterialType::getId, MaterialType::getName));
+
+        List<ConfiguratorOptionDto> optionDtos = new ArrayList<>();
+        for (ResolvedOption ro : cfg.options()) {
+            ProductOption o = ro.option();
+            List<Material> candidates = candidates(o);
+            Map<Long, PricingRule> rulesByMat = rulesFor(p.getId(), candidates.stream().map(Material::getId).collect(Collectors.toSet()));
+            List<CandidateDto> list = new ArrayList<>();
+            for (Material m : candidates) {
+                OptionChoice ch = choice(o, m, typeNames, rulesByMat);
+                List<OptionChoice> swapped = cfg.choices().stream().map(x -> x.optionId().equals(o.getId()) ? ch : x).toList();
+                PricingResult r = engine.calculate(new PricingInput(productData(p), cfg.materials(), null, strategy(settings.entity().getMarkupStrategy()),
+                        settings.entity().getMarkupPercent(), false, settings.entity().getTaxRate(), 1, null, null, cfg.labor(), swapped,
+                        cfg.defaults(), null, null));
+                OptionResult or = r.options().stream().filter(x -> o.getId().equals(x.optionId())).findFirst().orElse(null);
+                boolean pending = or == null || or.pending();
+                String reason = !pending ? null : m.getUnitPrice() == null && o.getPricing() == OptionPricing.CONSUMPTION
+                        ? "Precio pendiente en el catálogo de materiales" : o.getPricing() == OptionPricing.PER_PRODUCT
+                        ? "Importe pendiente para este mueble" : "Revisa la unidad o la regla de precio del material";
+                BigDecimal delta = def.valid() && r.valid() ? r.unitPrice().subtract(def.unitPrice()) : null;
+                Long imageId = m.getImageFileId();
+                list.add(new CandidateDto(m.getId(), m.getName(), m.getMaterialTypeId(), typeNames.get(m.getMaterialTypeId()),
+                        imageId == null ? null : files.dto(imageId), m.getUnitCode(), costs && or != null ? or.unitPrice() : null,
+                        costs && or != null ? or.amount() : null, delta, m.getId().equals(o.getDefaultMaterialId()), pending, reason));
+            }
+            optionDtos.add(new ConfiguratorOptionDto(o.getId(), o.getKind(), o.getLabel(), o.getPricing(), o.getQuantity(),
+                    o.getPricing() == OptionPricing.CONSUMPTION ? (o.getUnitCode() != null ? o.getUnitCode() : null) : null,
+                    o.isRequired(), o.getDefaultMaterialId(), list));
+        }
+        Long mainImage = images.findByProductIdInAndMainTrue(List.of(p.getId())).stream().findFirst().map(ProductImage::getFileId).orElse(null);
+        return new ConfiguratorDto(p.getId(), p.getBaseCode(), categories.findById(p.getCategoryId()).map(Category::getName).orElse(null),
+                Dimensions.of(p), Dimensions.manufacturingTime(p), mainImage == null ? null : files.dto(mainImage), p.getPricingMode(),
+                p.getBasePrice(), laborDtos(def.labor(), costs), costs ? def.laborCost() : null, optionDtos,
+                charge(def.freightMode(), def.freightCost(), p.getFreightCost(), p.isFreightAdjustable(), costs),
+                charge(def.packagingMode(), def.packagingCost(), p.getPackagingCost(), p.isPackagingAdjustable(), costs),
+                def.valid(), def.errors(), def.valid() ? def.unitPrice() : null, costs, p.isActive());
+    }
+
+    /** Materiales elegibles: la lista explícita o los activos de los tipos permitidos (el predeterminado siempre aparece). */
+    private List<Material> candidates(ProductOption o) {
+        List<Material> list;
+        if (!o.getMaterials().isEmpty()) {
+            Map<Long, Material> byId = materials.findAllById(o.getMaterials().stream().map(ProductOption.OptionMaterial::getMaterialId).toList())
+                    .stream().collect(Collectors.toMap(Material::getId, Function.identity()));
+            list = o.getMaterials().stream().map(om -> byId.get(om.getMaterialId())).filter(Objects::nonNull)
+                    .filter(m -> m.isActive() || m.getId().equals(o.getDefaultMaterialId())).toList();
+        } else if (o.getTypeIds().isEmpty()) {
+            list = List.of();
+        } else {
+            list = new ArrayList<>(materials.findByMaterialTypeIdInAndActiveTrueOrderByNameAsc(o.getTypeIds()));
+            if (o.getDefaultMaterialId() != null && list.stream().noneMatch(m -> m.getId().equals(o.getDefaultMaterialId()))) {
+                materials.findById(o.getDefaultMaterialId()).ifPresent(m -> list.add(0, m));
+            }
+        }
+        return list.size() > MAX_CANDIDATES ? list.subList(0, MAX_CANDIDATES) : list;
+    }
+
+    // =================================================================== vista previa de la ficha
 
     @Transactional(readOnly = true)
     public CompositionPreview preview(CompositionPreviewRequest req) {
@@ -157,15 +380,53 @@ public class PricingService {
             pm.setSortOrder(i++);
             comp.add(pm);
         }
+        Set<Long> ids = new HashSet<>(seen);
+        List<PreviewOption> opts = req.options() == null ? List.of() : req.options();
+        opts.forEach(o -> { if (o.defaultMaterialId() != null) ids.add(o.defaultMaterialId()); });
+        Map<Long, Material> mats = materials.findAllById(ids).stream().collect(Collectors.toMap(Material::getId, Function.identity()));
+        Map<Long, String> typeNames = types.findAll().stream().collect(Collectors.toMap(MaterialType::getId, MaterialType::getName));
+        Map<Long, PricingRule> rulesByMat = rulesFor(req.productId(), ids);
+        List<OptionChoice> choices = new ArrayList<>();
+        long n = 0;
+        for (PreviewOption po : opts) {
+            ProductOption o = new ProductOption();
+            o.setId(--n);
+            o.setKind(po.kind());
+            o.setLabel(po.label() == null || po.label().isBlank() ? defaultOptionLabel(po.kind()) : po.label().trim());
+            o.setPricing(po.pricing());
+            o.setQuantity(po.quantity());
+            o.setScaling(po.scaling() == null ? Scaling.LINEAR : po.scaling());
+            o.setRequired(true);
+            Material m = po.defaultMaterialId() == null ? null : mats.get(po.defaultMaterialId());
+            if (m != null && po.pricing() == OptionPricing.PER_PRODUCT) o.getMaterials().add(new ProductOption.OptionMaterial(m.getId(), po.defaultProductCost(), 1));
+            if (m != null) o.setUnitCode(m.getUnitCode());
+            choices.add(choice(o, m, typeNames, rulesByMat));
+        }
+        List<LaborLine> labor = req.labor() == null ? List.of() : req.labor().stream()
+                .map(l -> new LaborLine(l.concept(), l.label() == null || l.label().isBlank() ? ProductLabor.defaultLabel(l.concept()) : l.label().trim(),
+                        l.amount(), null, null)).toList();
         CompanySettings s = settings.entity();
+        PricingMode mode = req.pricingMode() == null ? PricingMode.COST_PLUS : req.pricingMode();
         ProductData pd = new ProductData(req.productId(), "el producto", req.markupStrategy(), req.markupStrategy() == null ? null : req.markupPercent(),
                 Money.nz(req.packagingCost()), req.packagingMode() == null ? ChargeMode.IN_COST : req.packagingMode(),
-                Money.nz(req.freightCost()), req.freightMode() == null ? ChargeMode.IN_COST : req.freightMode(), "cm", null, null);
-        PricingResult r = engine.calculate(new PricingInput(pd, lines(req.productId(), comp), null, strategy(s.getMarkupStrategy()),
-                s.getMarkupPercent(), false, s.getTaxRate(), 1, null, null));
+                Money.nz(req.freightCost()), req.freightMode() == null ? ChargeMode.IN_COST : req.freightMode(), "cm", null, null,
+                mode, req.basePrice());
+        PricingResult r = engine.calculate(new PricingInput(pd, lines(comp, mats, typeNames, rulesByMat), null, strategy(s.getMarkupStrategy()),
+                s.getMarkupPercent(), false, s.getTaxRate(), 1, null, null, labor, choices, choices, null, null));
         List<Issue> errs = r.errors().stream().filter(e -> !"NO_COMPOSITION".equals(e.code())).toList();
-        return new CompositionPreview(errs.isEmpty() && !comp.isEmpty(), errs, r.materials(), comp.size(), r.materialsCost(),
-                r.manufacturingCost(), r.totalCost(), r.markupStrategy(), r.markupPercent(), r.valid() ? r.unitPrice() : null);
+        boolean empty = comp.isEmpty() && labor.isEmpty() && choices.isEmpty();
+        return new CompositionPreview(errs.isEmpty() && (!empty || mode != PricingMode.COST_PLUS), errs, r.materials(), comp.size(), r.materialsCost(),
+                r.manufacturingCost(), r.totalCost(), r.markupStrategy(), r.markupPercent(), r.valid() ? r.unitPrice() : null,
+                r.laborCost(), r.optionsCost(), r.options(), r.packagingCost(), r.packagingMode(), r.freightCost(), r.freightMode(),
+                Money.money(r.separateFreight().add(r.separatePackaging())), mode, r.basePrice());
+    }
+
+    public static String defaultOptionLabel(OptionKind kind) {
+        return switch (kind) {
+            case FABRIC -> "Tela";
+            case WOOD -> "Madera";
+            case MATERIAL -> "Material";
+        };
     }
 
     // =================================================================== carga
@@ -176,21 +437,32 @@ public class PricingService {
                 Money.nz(p.getFreightCost()), ChargeMode.valueOf(p.getFreightMode().name()), p.getDimensionUnit(),
                 new Dims(p.getLength(), p.getWidth(), p.getHeight(), p.getDiameter()),
                 new CustomConfig(p.isCustomDimensionsEnabled(), p.getReferenceDimension(), p.getAdjustmentMethod(),
-                        p.getReferenceCostSource(), p.getSupplierReferenceCost(), p.getCustomMinMeasure(), p.getCustomMaxMeasure()));
+                        p.getReferenceCostSource(), p.getSupplierReferenceCost(), p.getCustomMinMeasure(), p.getCustomMaxMeasure()),
+                p.getPricingMode() == null ? PricingMode.COST_PLUS : p.getPricingMode(), p.getBasePrice());
     }
 
-    /** Líneas del motor: material + regla aplicable (la del producto tiene prioridad sobre la global). */
+    /** Regla aplicable por material (la del producto tiene prioridad sobre la global). */
+    private Map<Long, PricingRule> rulesFor(Long productId, Collection<Long> materialIds) {
+        Map<Long, PricingRule> out = new HashMap<>();
+        if (materialIds.isEmpty()) return out;
+        for (PricingRule r : rules.findForMaterials(productId == null ? -1L : productId, materialIds)) {
+            PricingRule current = out.get(r.getMaterialId());
+            if (current == null || (current.getProductId() == null && r.getProductId() != null)) out.put(r.getMaterialId(), r);
+        }
+        return out;
+    }
+
+    /** Líneas del motor para los materiales fijos. */
     public List<MaterialLine> lines(Long productId, List<ProductMaterial> comp) {
         if (comp.isEmpty()) return List.of();
         Set<Long> ids = comp.stream().map(ProductMaterial::getMaterialId).collect(Collectors.toSet());
         Map<Long, Material> mats = materials.findAllById(ids).stream().collect(Collectors.toMap(Material::getId, Function.identity()));
-        Map<Long, String> typeNames = types.findAllById(mats.values().stream().map(Material::getMaterialTypeId).collect(Collectors.toSet()))
-                .stream().collect(Collectors.toMap(MaterialType::getId, MaterialType::getName));
-        Map<Long, PricingRule> ruleByMaterial = new HashMap<>();
-        for (PricingRule r : rules.findForMaterials(productId == null ? -1L : productId, ids)) {
-            PricingRule current = ruleByMaterial.get(r.getMaterialId());
-            if (current == null || (current.getProductId() == null && r.getProductId() != null)) ruleByMaterial.put(r.getMaterialId(), r);
-        }
+        Map<Long, String> typeNames = types.findAll().stream().collect(Collectors.toMap(MaterialType::getId, MaterialType::getName));
+        return lines(comp, mats, typeNames, rulesFor(productId, ids));
+    }
+
+    private static List<MaterialLine> lines(List<ProductMaterial> comp, Map<Long, Material> mats, Map<Long, String> typeNames,
+                                            Map<Long, PricingRule> ruleByMaterial) {
         List<MaterialLine> out = new ArrayList<>();
         for (ProductMaterial pm : comp) {
             Material m = mats.get(pm.getMaterialId());
@@ -229,7 +501,8 @@ public class PricingService {
                 r.packagingCost(), r.packagingMode(), r.freightCost(), r.freightMode(), r.costForPrice(), r.totalCost(), r.markupStrategy(),
                 r.markupPercent(), r.unitPrice(), r.quantity(), r.grossAmount(), r.discountAmount(), r.netAmount(), r.applyTax(),
                 r.taxRate(), r.taxAmount(), r.total(), r.separateFreight(), r.separatePackaging(), r.estimatedProfit(),
-                r.estimatedMarginPercent(), r.custom());
+                r.estimatedMarginPercent(), r.custom(), r.labor(), r.laborCost(), r.options(), r.optionsCost(), r.pricingMode(),
+                r.basePrice(), r.personalizationAdjustment());
     }
 
     // =================================================================== reglas

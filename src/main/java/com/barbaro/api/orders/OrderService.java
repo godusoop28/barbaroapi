@@ -56,12 +56,17 @@ public class OrderService {
     private final AuditService audit;
     private final AuditLogRepository auditLogs;
     private final BusinessClock clock;
+    private final QuotationItemComponentRepository quotationComponents;
+    private final OrderItemComponentRepository components;
 
     public OrderService(OrderRepository orders, OrderItemRepository items, OrderSupplierRepository assignments,
                         QuotationRepository quotations, QuotationItemRepository quotationItems,
                         QuotationItemOptionRepository itemOptions, SupplierRepository suppliers, DocumentSequenceService sequences,
                         AuditService audit, AuditLogRepository auditLogs, BusinessClock clock, SettingsService settings,
-                        ObjectMapper mapper) {
+                        ObjectMapper mapper, QuotationItemComponentRepository quotationComponents,
+                        OrderItemComponentRepository components) {
+        this.quotationComponents = quotationComponents;
+        this.components = components;
         this.orders = orders;
         this.items = items;
         this.assignments = assignments;
@@ -144,7 +149,14 @@ public class OrderService {
             oi.setGrossAmount(qi.getGrossAmount());
             oi.setDiscountAmount(qi.getDiscountAmount());
             oi.setSnapshot(qi.getSnapshot() == null ? new LineSnapshot() : qi.getSnapshot().copy());
-            items.save(oi);
+            items.saveAndFlush(oi);
+            // Configuración histórica completa (tela, madera, mano de obra fija, flete/emplaye) sin recalcular.
+            for (QuotationItemComponent c : quotationComponents.findByItemIdOrderBySortOrderAscIdAsc(qi.getId())) {
+                OrderItemComponent x = new OrderItemComponent();
+                x.copyFrom(c);
+                x.setOrderItemId(oi.getId());
+                components.save(x);
+            }
         }
         audit.record("ORDER_CREATED", "ORDER", o.getId(), "Creó el pedido " + o.getFolio() + " a partir de la cotización " + q.getFolio());
         return o;
@@ -317,15 +329,21 @@ public class OrderService {
         boolean supplierMoney = CurrentUser.has(Perms.SUPPLIER_PAYMENTS_VIEW) || costs;
         boolean profits = CurrentUser.has(Perms.PROFITS_VIEW);
         String qFolio = quotations.findById(o.getQuotationId()).map(Quotation::getFolio).orElse(null);
-        List<OrderItemDto> its = items.findByOrderIdOrderBySortOrderAscIdAsc(o.getId()).stream()
+        List<OrderItem> orderItems = items.findByOrderIdOrderBySortOrderAscIdAsc(o.getId());
+        Map<Long, List<OrderItemComponent>> comps = orderItems.isEmpty() ? Map.of()
+                : components.findByOrderItemIdInOrderBySortOrderAscIdAsc(orderItems.stream().map(OrderItem::getId).toList()).stream()
+                .collect(Collectors.groupingBy(OrderItemComponent::getOrderItemId));
+        List<OrderItemDto> its = orderItems.stream()
                 .map(i -> {
                     LineSnapshot s = i.getSnapshot();
+                    List<QuotationDtos.ComponentDto> cd = comps.getOrDefault(i.getId(), List.of()).stream()
+                            .map(c -> QuotationService.componentDto(c, costs)).toList();
                     return new OrderItemDto(i.getId(), i.getProductId(), i.getCategoryName(), i.getBaseCode(), i.getDescription(),
                             i.getOptionsText(), i.getDimensionsText(), s == null ? null : s.getMaterialsText(),
                             s == null ? null : s.getManufacturingTimeText(), i.getImageUrl(), s != null && s.isCustomDimensions(),
                             QuotationService.customDto(s, costs, i.getDimensionsText()), i.getQuantity(), i.getUnitPrice(),
                             i.getGrossAmount() == null ? i.getNetAmount() : i.getGrossAmount(), i.getDiscountAmount(), i.getNetAmount(),
-                            costs ? i.getUnitCost() : null);
+                            costs ? i.getUnitCost() : null, cd);
                 }).toList();
         List<OrderSupplier> as = assignments.findByOrderIdOrderByIdAsc(o.getId());
         BigDecimal agreed = Money.zero(), paid = Money.zero();

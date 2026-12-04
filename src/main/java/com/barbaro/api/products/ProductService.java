@@ -5,6 +5,7 @@ import com.barbaro.api.categories.Category;
 import com.barbaro.api.categories.CategoryRepository;
 import com.barbaro.api.common.ApiException;
 import com.barbaro.api.common.Codes;
+import com.barbaro.api.common.Money;
 import com.barbaro.api.common.PageResponse;
 import com.barbaro.api.common.Pagination;
 import com.barbaro.api.files.FileService;
@@ -50,11 +51,16 @@ public class ProductService {
     private final FileService files;
     private final AuditService audit;
     private final JdbcTemplate jdbc;
+    private final ProductLaborRepository laborRepo;
+    private final ProductOptionRepository optionRepo;
 
     public ProductService(ProductRepository products, ProductImageRepository images, ProductMaterialRepository composition,
                           CategoryRepository categories, MaterialRepository materials, MaterialTypeRepository materialTypes,
                           SupplierRepository suppliers, SupplierProductRepository supplierProducts, PricingService pricing,
-                          UserRepository users, FileService files, AuditService audit, JdbcTemplate jdbc) {
+                          UserRepository users, FileService files, AuditService audit, JdbcTemplate jdbc,
+                          ProductLaborRepository laborRepo, ProductOptionRepository optionRepo) {
+        this.laborRepo = laborRepo;
+        this.optionRepo = optionRepo;
         this.products = products;
         this.images = images;
         this.composition = composition;
@@ -127,6 +133,10 @@ public class ProductService {
         applyCustom(p, req);
         products.saveAndFlush(p);
         if (req.materials() != null) replaceComposition(p, req.materials());
+        if (req.labor() != null) replaceLabor(p, req.labor());
+        if (req.options() != null) replaceOptions(p, req.options());
+        if (req.images() != null) syncImages(p, req.images());
+        validateNoDuplicates(p);
         audit.record("PRODUCT_CREATED", "PRODUCT", p.getId(), "Creó el producto " + p.getBaseCode());
         return detail(p);
     }
@@ -149,9 +159,15 @@ public class ProductService {
         p.setUpdatedBy(CurrentUser.id());
         products.saveAndFlush(p);
         String compChange = req.materials() == null ? null : replaceComposition(p, req.materials());
+        String laborChange = req.labor() == null ? null : replaceLabor(p, req.labor());
+        String optionsChange = req.options() == null ? null : replaceOptions(p, req.options());
+        if (req.images() != null) syncImages(p, req.images());
+        validateNoDuplicates(p);
+        if (laborChange != null) compChange = compChange == null ? laborChange : compChange + " · " + laborChange;
+        if (optionsChange != null) compChange = compChange == null ? optionsChange : compChange + " · " + optionsChange;
         Map<String, Object> afterEco = economics(p);
         if (!beforeEco.equals(afterEco)) {
-            audit.record("PRODUCT_PRICE_CHANGED", "PRODUCT", id, "Cambió flete, embalaje, estrategia o costo de referencia de " + p.getBaseCode(),
+            audit.record("PRODUCT_PRICE_CHANGED", "PRODUCT", id, "Cambió flete, emplaye, precio base, estrategia o costo de referencia de " + p.getBaseCode(),
                     beforeEco, afterEco);
         }
         audit.record("PRODUCT_UPDATED", "PRODUCT", id, "Modificó el producto " + p.getBaseCode() + (compChange == null ? "" : " · " + compChange));
@@ -197,12 +213,17 @@ public class ProductService {
         boolean changes = !Objects.equals(strategy, p.getMarkupStrategy()) || differs(req.markupPercent(), p.getMarkupPercent())
                 || differs(nz(req.packagingCost()), p.getPackagingCost()) || differs(nz(req.freightCost()), p.getFreightCost())
                 || (req.packagingMode() != null && !req.packagingMode().equals(p.getPackagingMode().name()))
-                || (req.freightMode() != null && !req.freightMode().equals(p.getFreightMode().name()));
+                || (req.freightMode() != null && !req.freightMode().equals(p.getFreightMode().name()))
+                || (req.pricingMode() != null && req.pricingMode() != p.getPricingMode())
+                || (req.pricingMode() != null && req.pricingMode() != PricingModel.PricingMode.COST_PLUS && differs(req.basePrice(), p.getBasePrice()))
+                || (req.freightAdjustable() != null && req.freightAdjustable() != p.isFreightAdjustable())
+                || (req.packagingAdjustable() != null && req.packagingAdjustable() != p.isPackagingAdjustable());
         if (!changes) return;
         if (!canManage) {
-            boolean onlyNulls = strategy == null && req.markupPercent() == null && req.packagingCost() == null && req.freightCost() == null;
+            boolean onlyNulls = strategy == null && req.markupPercent() == null && req.packagingCost() == null && req.freightCost() == null
+                    && req.basePrice() == null && req.pricingMode() == null && req.freightAdjustable() == null && req.packagingAdjustable() == null;
             if (onlyNulls) return; // usuario sin acceso a costos: no envía esos campos
-            throw ApiException.forbidden("No tienes permiso para modificar costos, flete, embalaje o la estrategia de ganancia.");
+            throw ApiException.forbidden("No tienes permiso para modificar costos, flete, emplaye, precio base o la estrategia de ganancia.");
         }
         if ((strategy == null) != (req.markupPercent() == null)) {
             throw ApiException.field("markupPercent", "Indica la estrategia y el porcentaje juntos, o deja ambos vacíos para usar la configuración general.");
@@ -216,6 +237,16 @@ public class ProductService {
         if (req.packagingMode() != null) p.setPackagingMode(Product.ChargeMode.valueOf(req.packagingMode()));
         p.setFreightCost(nz(req.freightCost()));
         if (req.freightMode() != null) p.setFreightMode(Product.ChargeMode.valueOf(req.freightMode()));
+        if (req.pricingMode() != null) {
+            if (req.pricingMode() != PricingModel.PricingMode.COST_PLUS && req.basePrice() == null) {
+                throw ApiException.field("basePrice", req.pricingMode() == PricingModel.PricingMode.FIXED_PRICE
+                        ? "Indica el precio fijo del producto." : "Indica el precio base de la configuración predeterminada.");
+            }
+            p.setPricingMode(req.pricingMode());
+            p.setBasePrice(req.pricingMode() == PricingModel.PricingMode.COST_PLUS ? null : req.basePrice());
+        }
+        if (req.freightAdjustable() != null) p.setFreightAdjustable(req.freightAdjustable());
+        if (req.packagingAdjustable() != null) p.setPackagingAdjustable(req.packagingAdjustable());
     }
 
     private void applyCustom(Product p, ProductRequest req) {
@@ -454,6 +485,10 @@ public class ProductService {
         p.setSupplierReferenceCost(src.getSupplierReferenceCost());
         p.setCustomMinMeasure(src.getCustomMinMeasure());
         p.setCustomMaxMeasure(src.getCustomMaxMeasure());
+        p.setPricingMode(src.getPricingMode());
+        p.setBasePrice(src.getBasePrice());
+        p.setFreightAdjustable(src.isFreightAdjustable());
+        p.setPackagingAdjustable(src.isPackagingAdjustable());
         p.setCreatedBy(CurrentUser.id());
         p.setUpdatedBy(CurrentUser.id());
         products.saveAndFlush(p);
@@ -468,6 +503,33 @@ public class ProductService {
             n.setScaling(s.getScaling());
             n.setSortOrder(s.getSortOrder());
             composition.save(n);
+        }
+        for (ProductLabor s : laborRepo.findByProductIdOrderBySortOrderAscIdAsc(src.getId())) {
+            ProductLabor n = new ProductLabor();
+            n.setProductId(p.getId());
+            n.setConcept(s.getConcept());
+            n.setLabel(s.getLabel());
+            n.setAmount(s.getAmount());
+            n.setSupplierId(s.getSupplierId());
+            n.setNotes(s.getNotes());
+            n.setSortOrder(s.getSortOrder());
+            laborRepo.save(n);
+        }
+        for (ProductOption s : optionRepo.findByProductIdOrderBySortOrderAscIdAsc(src.getId())) {
+            ProductOption n = new ProductOption();
+            n.setProductId(p.getId());
+            n.setKind(s.getKind());
+            n.setLabel(s.getLabel());
+            n.setPricing(s.getPricing());
+            n.setQuantity(s.getQuantity());
+            n.setUnitCode(s.getUnitCode());
+            n.setScaling(s.getScaling());
+            n.setDefaultMaterialId(s.getDefaultMaterialId());
+            n.setRequired(s.isRequired());
+            n.setSortOrder(s.getSortOrder());
+            n.setTypeIds(new HashSet<>(s.getTypeIds()));
+            s.getMaterials().forEach(om -> n.getMaterials().add(new ProductOption.OptionMaterial(om.getMaterialId(), om.getProductCost(), om.getSortOrder())));
+            optionRepo.save(n);
         }
         for (SupplierProduct s : supplierProducts.findByProductId(src.getId())) {
             SupplierProduct n = new SupplierProduct();
@@ -549,11 +611,14 @@ public class ProductService {
                 p.getCustomMinMeasure(), p.getCustomMaxMeasure());
         PricingSummary summary = new PricingSummary(r.valid(), r.errors(), r.valid() ? r.unitPrice() : null,
                 costs ? r.materialsCost() : null, costs ? r.manufacturingCost() : null, costs ? r.totalCost() : null,
-                costs && r.markupStrategy() != null ? r.markupStrategy().name() : null, costs ? r.markupPercent() : null);
+                costs && r.markupStrategy() != null ? r.markupStrategy().name() : null, costs ? r.markupPercent() : null,
+                costs ? r.laborCost() : null, costs ? r.optionsCost() : null, p.getPricingMode(), p.getBasePrice());
         List<String> warnings = new ArrayList<>(r.errors().stream().map(PricingModel.Issue::message).toList());
         if (images.findByProductIdOrderBySortOrderAscIdAsc(p.getId()).isEmpty()) warnings.add("El producto no tiene fotografías.");
         boolean hasLegacy = p.getLegacyBaseCost() != null || p.getLegacyFixedPrice() != null;
-        if (hasLegacy && comp.isEmpty()) warnings.add("Producto anterior con costo o precio manual: completa su composición de materiales.");
+        boolean noConfig = comp.isEmpty() && laborRepo.findByProductIdOrderBySortOrderAscIdAsc(p.getId()).isEmpty()
+                && optionRepo.findByProductIdOrderBySortOrderAscIdAsc(p.getId()).isEmpty();
+        if (hasLegacy && noConfig) warnings.add("Producto anterior con costo o precio manual: completa su mano de obra, materiales y opciones.");
         LegacyReference legacy = (hasLegacy || p.getName() != null) && costs
                 ? new LegacyReference(p.getName(), p.getLegacyBaseCost(), p.getLegacyFixedPrice()) : null;
         return new ProductDetail(p.getId(), p.getBaseCode(), p.getCategoryId(), c == null ? null : c.getName(),
@@ -563,7 +628,270 @@ public class ProductService {
                 costs ? p.getMarkupStrategy() : null, costs ? p.getMarkupPercent() : null, costs ? p.getPackagingCost() : null,
                 p.getPackagingMode().name(), costs ? p.getFreightCost() : null, p.getFreightMode().name(), custom, matDtos,
                 imageDtos(p.getId()), sup, summary, warnings, legacy, costs, p.getCreatedAt(), p.getUpdatedAt(),
-                userNames.get(p.getCreatedBy()), userNames.get(p.getUpdatedBy()), p.getVersion());
+                userNames.get(p.getCreatedBy()), userNames.get(p.getUpdatedBy()), p.getVersion(),
+                laborDtos(p, costs), costs ? r.laborCost() : null, optionDtos(p, costs, typeNames), p.getPricingMode(),
+                p.getBasePrice(), p.isFreightAdjustable(), p.isPackagingAdjustable());
+    }
+
+    private List<LaborDto> laborDtos(Product p, boolean costs) {
+        List<ProductLabor> list = laborRepo.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
+        Map<Long, Supplier> sups = suppliers.findAllById(list.stream().map(ProductLabor::getSupplierId).filter(Objects::nonNull).toList())
+                .stream().collect(Collectors.toMap(Supplier::getId, Function.identity()));
+        return list.stream().map(l -> {
+            Supplier s = l.getSupplierId() == null ? null : sups.get(l.getSupplierId());
+            return new LaborDto(l.getId(), l.getConcept(), l.getLabel(), costs ? l.getAmount() : null, l.getAmount() == null,
+                    l.getSupplierId(), s == null ? null : s.getTradeName(), s == null ? null : s.getServiceType(), l.getNotes());
+        }).toList();
+    }
+
+    private List<OptionDto> optionDtos(Product p, boolean costs, Map<Long, String> typeNames) {
+        List<ProductOption> list = optionRepo.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
+        Set<Long> ids = new HashSet<>();
+        list.forEach(o -> {
+            if (o.getDefaultMaterialId() != null) ids.add(o.getDefaultMaterialId());
+            o.getMaterials().forEach(om -> ids.add(om.getMaterialId()));
+        });
+        Map<Long, Material> mats = materials.findAllById(ids).stream().collect(Collectors.toMap(Material::getId, Function.identity()));
+        return list.stream().map(o -> {
+            List<OptionMaterialDto> oms = o.getMaterials().stream().map(om -> {
+                Material m = mats.get(om.getMaterialId());
+                return new OptionMaterialDto(om.getMaterialId(), m == null ? null : m.getName(), m == null ? null : m.getMaterialTypeId(),
+                        m == null ? null : typeNames.get(m.getMaterialTypeId()),
+                        m == null || m.getImageFileId() == null ? null : files.dto(m.getImageFileId()),
+                        costs ? om.getProductCost() : null,
+                        o.getPricing() == PricingModel.OptionPricing.PER_PRODUCT ? om.getProductCost() == null : m != null && m.getUnitPrice() == null,
+                        m != null && m.isActive());
+            }).toList();
+            List<Long> typeIds = o.getTypeIds().stream().sorted().toList();
+            Material def = o.getDefaultMaterialId() == null ? null : mats.get(o.getDefaultMaterialId());
+            return new OptionDto(o.getId(), o.getKind(), o.getLabel(), o.getPricing(), o.getQuantity(), o.getUnitCode(), o.getScaling(),
+                    o.isRequired(), typeIds, typeIds.stream().map(typeNames::get).filter(Objects::nonNull).toList(),
+                    o.getDefaultMaterialId(), def == null ? null : def.getName(), oms);
+        }).toList();
+    }
+
+    // =================================================================== mano de obra fija, opciones y fotografías
+
+    /**
+     * Reemplaza la mano de obra fija. Los importes son costos: sólo PRICING_MANAGE los modifica; para otros usuarios
+     * se conservan los vigentes (un importe distinto se rechaza).
+     */
+    private String replaceLabor(Product p, List<LaborItem> items) {
+        boolean canManage = CurrentUser.has(Perms.PRICING_MANAGE);
+        List<ProductLabor> current = laborRepo.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
+        Set<PricingModel.LaborConcept> unique = EnumSet.noneOf(PricingModel.LaborConcept.class);
+        Set<Long> supplierIds = items.stream().map(LaborItem::supplierId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Set<Long> existingSuppliers = suppliers.findAllById(supplierIds).stream().map(Supplier::getId).collect(Collectors.toSet());
+        List<ProductLabor> result = new ArrayList<>();
+        int order = 1;
+        boolean changed = items.size() != current.size();
+        for (int i = 0; i < items.size(); i++) {
+            LaborItem it = items.get(i);
+            if (it.concept() != PricingModel.LaborConcept.OTHER && !unique.add(it.concept())) {
+                throw ApiException.field("labor", "«" + ProductLabor.defaultLabel(it.concept()) + "» está repetida; captúrala una sola vez.");
+            }
+            if (it.supplierId() != null && !existingSuppliers.contains(it.supplierId())) throw ApiException.field("labor", "Un proveedor de mano de obra no existe.");
+            String label = it.label() == null || it.label().isBlank() ? ProductLabor.defaultLabel(it.concept()) : it.label().trim();
+            ProductLabor prev = i < current.size() && current.get(i).getConcept() == it.concept() ? current.get(i) : null;
+            BigDecimal amount = it.amount();
+            if (!canManage) {
+                BigDecimal kept = prev == null ? null : prev.getAmount();
+                if (amount != null && differs(amount, kept)) throw ApiException.forbidden("No tienes permiso para modificar los importes de mano de obra.");
+                amount = kept;
+            }
+            ProductLabor l = prev != null ? prev : new ProductLabor();
+            if (prev == null || prev.getConcept() != it.concept() || !label.equals(prev.getLabel()) || differs(amount, prev.getAmount())
+                    || !Objects.equals(prev.getSupplierId(), it.supplierId())) changed = true;
+            l.setProductId(p.getId());
+            l.setConcept(it.concept());
+            l.setLabel(label);
+            l.setAmount(amount);
+            l.setSupplierId(it.supplierId());
+            l.setNotes(Codes.blankToNull(it.notes()));
+            l.setSortOrder(order++);
+            result.add(l);
+        }
+        if (!changed) {
+            laborRepo.saveAll(result);
+            return null;
+        }
+        Set<ProductLabor> keep = Collections.newSetFromMap(new IdentityHashMap<>());
+        keep.addAll(result);
+        for (ProductLabor old : current) if (!keep.contains(old)) laborRepo.delete(old);
+        laborRepo.flush();
+        laborRepo.saveAll(result);
+        laborRepo.flush();
+        return "mano de obra fija (" + result.size() + (result.size() == 1 ? " concepto)" : " conceptos)");
+    }
+
+    /**
+     * Reemplaza las opciones personalizables. Se actualizan por id para conservar la referencia histórica de las
+     * partidas. Valida tipos, materiales compatibles, consumo y predeterminado. Los importes por mueble requieren PRICING_MANAGE.
+     */
+    private String replaceOptions(Product p, List<OptionItem> items) {
+        boolean canManage = CurrentUser.has(Perms.PRICING_MANAGE);
+        List<ProductOption> current = optionRepo.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
+        Map<Long, ProductOption> byId = current.stream().collect(Collectors.toMap(ProductOption::getId, Function.identity()));
+        Set<Long> typeIdsAll = materialTypes.findAll().stream().map(MaterialType::getId).collect(Collectors.toSet());
+        Set<Long> matIds = new HashSet<>();
+        items.forEach(it -> {
+            if (it.defaultMaterialId() != null) matIds.add(it.defaultMaterialId());
+            if (it.materials() != null) it.materials().forEach(m -> matIds.add(m.materialId()));
+        });
+        Map<Long, Material> mats = materials.findAllById(matIds).stream().collect(Collectors.toMap(Material::getId, Function.identity()));
+        Set<String> labels = new HashSet<>();
+        List<ProductOption> result = new ArrayList<>();
+        int order = 1;
+        for (OptionItem it : items) {
+            String label = it.label() == null || it.label().isBlank() ? PricingService.defaultOptionLabel(it.kind()) : it.label().trim();
+            if (!labels.add(label.toLowerCase(Locale.ROOT))) throw ApiException.field("options", "La opción «" + label + "» está repetida; usa nombres distintos (p. ej. «Tela del asiento»).");
+            ProductOption o;
+            if (it.id() != null) {
+                o = byId.remove(it.id());
+                if (o == null) throw ApiException.field("options", "Una opción no pertenece a este producto.");
+            } else {
+                o = new ProductOption();
+                o.setProductId(p.getId());
+            }
+            Set<Long> types = it.typeIds() == null ? new HashSet<>() : new HashSet<>(it.typeIds());
+            for (Long t : types) if (!typeIdsAll.contains(t)) throw ApiException.field("options", label + ": un tipo de material no existe.");
+            List<OptionMaterialItem> mitems = it.materials() == null ? List.of() : it.materials();
+            Set<Long> seen = new HashSet<>();
+            List<ProductOption.OptionMaterial> oms = new ArrayList<>();
+            int mo = 1;
+            for (OptionMaterialItem mi : mitems) {
+                if (!seen.add(mi.materialId())) throw ApiException.field("options", label + ": un material está repetido.");
+                Material m = mats.get(mi.materialId());
+                if (m == null) throw ApiException.field("options", label + ": un material no existe.");
+                BigDecimal cost = it.pricing() == PricingModel.OptionPricing.PER_PRODUCT ? mi.productCost() : null;
+                if (!canManage && it.pricing() == PricingModel.OptionPricing.PER_PRODUCT) {
+                    ProductOption.OptionMaterial prev = o.getId() == null ? null : o.material(m.getId());
+                    BigDecimal kept = prev == null ? null : prev.getProductCost();
+                    if (cost != null && differs(cost, kept)) throw ApiException.forbidden("No tienes permiso para modificar importes de materiales por mueble.");
+                    cost = kept;
+                }
+                oms.add(new ProductOption.OptionMaterial(m.getId(), cost, mo++));
+            }
+            if (it.pricing() == PricingModel.OptionPricing.CONSUMPTION) {
+                if (it.quantity() == null) throw ApiException.field("options", label + ": indica el consumo por mueble (p. ej. metros lineales de tela).");
+                if (types.isEmpty() && oms.isEmpty()) throw ApiException.field("options", label + ": selecciona los tipos de material permitidos o los materiales compatibles.");
+            } else if (oms.isEmpty()) {
+                throw ApiException.field("options", label + ": agrega los materiales compatibles con su importe para este mueble.");
+            }
+            // Tipos permitidos: los indicados o, si sólo hay lista explícita, los de esos materiales (para validar duplicados).
+            if (types.isEmpty()) oms.forEach(om -> types.add(mats.get(om.getMaterialId()).getMaterialTypeId()));
+            Long def = it.defaultMaterialId();
+            String unit = null;
+            if (def != null) {
+                Material dm = mats.get(def);
+                if (dm == null) throw ApiException.field("options", label + ": el material predeterminado no existe.");
+                boolean ok = !oms.isEmpty() ? seen.contains(def) : types.contains(dm.getMaterialTypeId());
+                if (!ok) throw ApiException.field("options", label + ": el material predeterminado debe estar entre los compatibles.");
+                unit = dm.getUnitCode();
+            } else if (it.pricing() == PricingModel.OptionPricing.CONSUMPTION) {
+                unit = types.stream().map(t -> materialTypes.findById(t).map(MaterialType::getDefaultUnit).orElse(null)).filter(Objects::nonNull).findFirst().orElse(null);
+            }
+            o.setKind(it.kind());
+            o.setLabel(label);
+            o.setPricing(it.pricing());
+            o.setQuantity(it.pricing() == PricingModel.OptionPricing.CONSUMPTION ? it.quantity() : null);
+            o.setUnitCode(it.pricing() == PricingModel.OptionPricing.CONSUMPTION ? unit : null);
+            o.setScaling(it.scaling() == null ? PricingModel.Scaling.LINEAR : it.scaling());
+            o.setDefaultMaterialId(def);
+            o.setRequired(it.required() == null || it.required());
+            o.setSortOrder(order++);
+            o.getTypeIds().clear();
+            o.getTypeIds().addAll(types);
+            o.getMaterials().clear();
+            o.getMaterials().addAll(oms);
+            result.add(o);
+        }
+        optionRepo.deleteAll(byId.values());
+        optionRepo.flush();
+        optionRepo.saveAll(result);
+        optionRepo.flush();
+        return "opciones personalizables (" + result.size() + ")";
+    }
+
+    /**
+     * Evita duplicar conceptos: la mano de obra fija no puede coexistir con un material fijo de carpintería/tapicería,
+     * un material fijo no puede ser también opción personalizable, y el flete del producto no se registra además como mano de obra.
+     */
+    private void validateNoDuplicates(Product p) {
+        List<ProductMaterial> comp = composition.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
+        List<ProductLabor> labor = laborRepo.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
+        List<ProductOption> opts = optionRepo.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
+        Map<Long, MaterialType> types = materialTypes.findAll().stream().collect(Collectors.toMap(MaterialType::getId, Function.identity()));
+        Map<Long, Material> mats = materials.findAllById(comp.stream().map(ProductMaterial::getMaterialId).toList()).stream()
+                .collect(Collectors.toMap(Material::getId, Function.identity()));
+        Set<PricingModel.LaborConcept> concepts = labor.stream().map(ProductLabor::getConcept).collect(Collectors.toSet());
+        Set<Long> optionTypes = new HashSet<>();
+        Set<Long> optionMaterials = new HashSet<>();
+        opts.forEach(o -> {
+            optionTypes.addAll(o.getTypeIds());
+            o.getMaterials().forEach(om -> optionMaterials.add(om.getMaterialId()));
+        });
+        for (ProductMaterial pm : comp) {
+            Material m = mats.get(pm.getMaterialId());
+            if (m == null) continue;
+            MaterialType t = types.get(m.getMaterialTypeId());
+            String code = t == null ? "" : t.getCode();
+            if ("CARP".equals(code) && concepts.contains(PricingModel.LaborConcept.CARPENTRY)) {
+                throw ApiException.field("labor", "La carpintería ya está como mano de obra fija; quita «" + m.getName() + "» de los materiales fijos para no cobrarla dos veces.");
+            }
+            if ("TAP".equals(code) && concepts.contains(PricingModel.LaborConcept.UPHOLSTERY)) {
+                throw ApiException.field("labor", "La tapicería ya está como mano de obra fija; quita «" + m.getName() + "» de los materiales fijos para no cobrarla dos veces.");
+            }
+            if (optionMaterials.contains(m.getId()) || optionTypes.contains(m.getMaterialTypeId())) {
+                throw ApiException.field("materials", "«" + m.getName() + "» es personalizable en una opción; quítalo de los materiales fijos para no sumarlo dos veces.");
+            }
+        }
+        if (Money.isPositive(p.getFreightCost())) {
+            Set<Long> sids = labor.stream().map(ProductLabor::getSupplierId).filter(Objects::nonNull).collect(Collectors.toSet());
+            for (Supplier s : suppliers.findAllById(sids)) {
+                if ("FREIGHT".equals(s.getServiceType()) || "PACKAGING".equals(s.getServiceType())) {
+                    throw ApiException.field("labor", s.getTradeName() + " presta flete/emplaye: regístralo en «Flete y emplaye», no como mano de obra.");
+                }
+            }
+        }
+    }
+
+    /** Sincroniza las fotografías con la lista recibida (alta, baja, orden y principal). No borra archivos aún usados. */
+    private void syncImages(Product p, List<ImageItem> items) {
+        List<ProductImage> current = images.findByProductIdOrderBySortOrderAscIdAsc(p.getId());
+        Map<Long, ProductImage> byFile = new HashMap<>();
+        current.forEach(i -> byFile.putIfAbsent(i.getFileId(), i));
+        Set<Long> seen = new LinkedHashSet<>();
+        for (ImageItem it : items) seen.add(it.fileId());
+        Long mainId = items.stream().filter(i -> Boolean.TRUE.equals(i.main())).map(ImageItem::fileId).findFirst()
+                .orElse(seen.isEmpty() ? null : seen.iterator().next());
+        List<Long> removed = new ArrayList<>();
+        for (ProductImage old : current) {
+            if (!seen.contains(old.getFileId()) || byFile.get(old.getFileId()) != old) {
+                images.delete(old);
+                removed.add(old.getFileId());
+            }
+        }
+        images.flush();
+        current.stream().filter(ProductImage::isMain).forEach(i -> { if (!removed.contains(i.getFileId())) { i.setMain(false); images.saveAndFlush(i); } });
+        int order = 1;
+        for (Long fileId : seen) {
+            ProductImage img = byFile.get(fileId);
+            if (img == null || removed.contains(fileId) && !seen.contains(fileId)) {
+                files.link(fileId, StoredFile.Purpose.PRODUCT_IMAGE);
+                img = new ProductImage();
+                img.setProductId(p.getId());
+                img.setFileId(fileId);
+            }
+            img.setMain(fileId.equals(mainId));
+            img.setSortOrder(order++);
+            images.saveAndFlush(img);
+        }
+        for (Long fileId : removed) {
+            if (seen.contains(fileId)) continue;
+            Boolean stillUsed = jdbc.queryForObject("select exists(select 1 from product_images where file_id = ?)", Boolean.class, fileId);
+            if (!Boolean.TRUE.equals(stillUsed)) files.unlink(fileId);
+        }
     }
 
     private List<ImageDto> imageDtos(Long productId) {

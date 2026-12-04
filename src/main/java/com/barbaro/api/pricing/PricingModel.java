@@ -7,9 +7,14 @@ import java.util.List;
  * Modelo de entrada/salida del motor de precios. Es independiente de JPA para que el motor sea
  * una función pura, reutilizable y fácil de probar.
  *
- * <p>Desde la segunda iteración el costo de fabricación se obtiene de la composición de materiales del
- * producto (cantidad × precio autorizado, ajustado por la regla del material), o del costo confirmado por
- * el proveedor cuando el producto así lo indica como referencia.
+ * <p>Desde la tercera iteración un producto se compone de:
+ * <ul>
+ *   <li><b>Mano de obra fija</b> (carpintería, tapicería, otros): importes por mueble que no cambian al cotizar.</li>
+ *   <li><b>Materiales fijos</b> (composición): materiales que siempre lleva el mueble.</li>
+ *   <li><b>Opciones personalizables</b> (tela, madera, otros): el material elegido en cada partida sustituye al
+ *       predeterminado (nunca se suman dos telas para la misma opción).</li>
+ *   <li><b>Flete y emplaye</b>: incluidos en el precio, cargo independiente o absorbidos (nunca dos a la vez).</li>
+ * </ul>
  */
 public final class PricingModel {
     private PricingModel() {}
@@ -61,6 +66,26 @@ public final class PricingModel {
     /** Costo de referencia: el calculado por materiales o el confirmado por proveedor (nunca ambos sumados). */
     public enum ReferenceSource { MATERIALS, SUPPLIER }
 
+    /**
+     * Modalidad del precio comercial del producto.
+     * <ul>
+     *   <li>COST_PLUS: precio calculado = costo × estrategia de ganancia (incremento o margen).</li>
+     *   <li>BASE_PLUS_OPTIONS: precio base establecido para la configuración predeterminada; los cambios de
+     *       personalización suman o restan su diferencia de costo con la misma estrategia de ganancia.</li>
+     *   <li>FIXED_PRICE: precio fijo; la personalización no modifica el precio (sólo describe la partida).</li>
+     * </ul>
+     */
+    public enum PricingMode { COST_PLUS, BASE_PLUS_OPTIONS, FIXED_PRICE }
+
+    /** Mano de obra fija del producto. */
+    public enum LaborConcept { CARPENTRY, UPHOLSTERY, OTHER }
+
+    /** Opción personalizable al cotizar. */
+    public enum OptionKind { FABRIC, WOOD, MATERIAL }
+
+    /** CONSUMPTION: consumo × precio vigente del material. PER_PRODUCT: importe del material en este mueble. */
+    public enum OptionPricing { CONSUMPTION, PER_PRODUCT }
+
     public record Dims(BigDecimal length, BigDecimal width, BigDecimal height, BigDecimal diameter) {
         public BigDecimal get(Dimension d) {
             return switch (d) {
@@ -77,7 +102,14 @@ public final class PricingModel {
 
     public record ProductData(Long id, String code, MarkupStrategy markupStrategy, BigDecimal markupPercent,
                               BigDecimal packagingCost, ChargeMode packagingMode, BigDecimal freightCost, ChargeMode freightMode,
-                              String dimensionUnit, Dims dimensions, CustomConfig custom) {}
+                              String dimensionUnit, Dims dimensions, CustomConfig custom, PricingMode pricingMode, BigDecimal basePrice) {
+        public ProductData(Long id, String code, MarkupStrategy markupStrategy, BigDecimal markupPercent,
+                           BigDecimal packagingCost, ChargeMode packagingMode, BigDecimal freightCost, ChargeMode freightMode,
+                           String dimensionUnit, Dims dimensions, CustomConfig custom) {
+            this(id, code, markupStrategy, markupPercent, packagingCost, packagingMode, freightCost, freightMode, dimensionUnit,
+                    dimensions, custom, PricingMode.COST_PLUS, null);
+        }
+    }
 
     public record RuleData(Long id, String name, RuleType ruleType, BaseType baseType, BigDecimal value, BigDecimal referencePrice,
                            String unitCode, boolean productScoped) {}
@@ -93,13 +125,34 @@ public final class PricingModel {
         }
     }
 
+    /** Mano de obra fija. amount null = pendiente de configurar. */
+    public record LaborLine(LaborConcept concept, String label, BigDecimal amount, Long supplierId, String supplierName) {}
+
+    /**
+     * Opción personalizable con el material elegido. line: material seleccionado con el consumo de la opción
+     * (CONSUMPTION) o con su importe por mueble (PER_PRODUCT). line null = sin selección.
+     */
+    public record OptionChoice(Long optionId, OptionKind kind, String label, OptionPricing pricing, boolean required, MaterialLine line) {}
+
     /** Medidas solicitadas por el cliente, en la unidad indicada (se convierten a la unidad del producto). */
     public record CustomRequest(String unit, BigDecimal length, BigDecimal width, BigDecimal height, BigDecimal diameter) {}
 
+    /**
+     * defaultOptions: opciones con su material predeterminado (para el precio base); null = las mismas que options.
+     * freightOverride/packagingOverride: importe ajustado en la partida (null = el del producto).
+     */
     public record PricingInput(ProductData product, List<MaterialLine> materials, CustomRequest custom,
                                MarkupStrategy globalMarkupStrategy, BigDecimal globalMarkupPercent,
                                boolean applyTax, BigDecimal taxRate, int quantity, DiscountType discountType,
-                               BigDecimal discountValue) {}
+                               BigDecimal discountValue, List<LaborLine> labor, List<OptionChoice> options,
+                               List<OptionChoice> defaultOptions, BigDecimal freightOverride, BigDecimal packagingOverride) {
+        public PricingInput(ProductData product, List<MaterialLine> materials, CustomRequest custom,
+                            MarkupStrategy globalMarkupStrategy, BigDecimal globalMarkupPercent,
+                            boolean applyTax, BigDecimal taxRate, int quantity, DiscountType discountType, BigDecimal discountValue) {
+            this(product, materials, custom, globalMarkupStrategy, globalMarkupPercent, applyTax, taxRate, quantity, discountType,
+                    discountValue, List.of(), List.of(), null, null, null);
+        }
+    }
 
     public record Issue(String code, String message, Long materialId) {}
 
@@ -111,11 +164,23 @@ public final class PricingModel {
                                  BigDecimal quantity, Scaling scaling, BigDecimal unitPrice, BigDecimal amount,
                                  String ruleDescription, boolean pending, CostBasis costBasis) {}
 
+    /** Importe de mano de obra fija (interno). */
+    public record LaborResult(LaborConcept concept, String label, BigDecimal amount, Long supplierId, String supplierName, boolean pending) {}
+
+    /** Importe de la opción elegida (interno). materialId null = sin selección. */
+    public record OptionResult(Long optionId, OptionKind kind, String label, OptionPricing pricing, Long materialId, String materialName,
+                               String typeName, BigDecimal quantity, String unitCode, BigDecimal unitPrice, BigDecimal amount,
+                               String ruleDescription, boolean pending) {}
+
     /** Resultado del ajuste por medidas personalizadas. Medidas en la unidad del producto. */
     public record CustomResult(Dimension referenceDimension, String unit, BigDecimal originalMeasure, BigDecimal requestedMeasure,
                                BigDecimal factor, AdjustmentMethod method, ReferenceSource source, BigDecimal referenceCost,
                                BigDecimal adjustedCost, BigDecimal difference, Dims originalDimensions, Dims requestedDimensions) {}
 
+    /**
+     * laborCost: mano de obra fija; materialsCost: materiales fijos; optionsCost: opciones elegidas.
+     * personalizationAdjustment: en BASE_PLUS_OPTIONS, ajuste comercial sobre el precio base (puede ser negativo).
+     */
     public record PricingResult(
             boolean valid,
             List<Issue> errors,
@@ -145,5 +210,12 @@ public final class PricingModel {
             BigDecimal separatePackaging,
             BigDecimal estimatedProfit,
             BigDecimal estimatedMarginPercent,
-            CustomResult custom) {}
+            CustomResult custom,
+            List<LaborResult> labor,
+            BigDecimal laborCost,
+            List<OptionResult> options,
+            BigDecimal optionsCost,
+            PricingMode pricingMode,
+            BigDecimal basePrice,
+            BigDecimal personalizationAdjustment) {}
 }

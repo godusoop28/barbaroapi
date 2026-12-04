@@ -40,7 +40,7 @@ public class MaterialService {
     // ---------------------------------------------------------------- DTOs
     /** costBasis PER_PRODUCT: sus materiales se costean con el precio del carpintero por mueble. */
     public record TypeDto(Long id, String name, String code, String defaultUnit, int sortOrder, boolean active, long materialCount,
-                          PricingModel.CostBasis costBasis, Long version) {}
+                          PricingModel.CostBasis costBasis, Long version, BigDecimal standardPrice, boolean bulkPricing) {}
 
     public record TypeRequest(@NotBlank(message = "Escribe el nombre.") @Size(max = 80) String name,
                               @Size(max = 10) String code, String defaultUnit, Integer sortOrder, Boolean active,
@@ -84,9 +84,10 @@ public class MaterialService {
         Map<Long, Long> counts = new HashMap<>();
         jdbc.query("select material_type_id, count(*) from materials group by material_type_id",
                 rs -> { counts.put(rs.getLong(1), rs.getLong(2)); });
+        boolean costs = CurrentUser.has(Perms.COSTS_VIEW) || CurrentUser.has(Perms.PRICING_MANAGE);
         return types.findAllByOrderBySortOrderAscNameAsc().stream()
                 .map(t -> new TypeDto(t.getId(), t.getName(), t.getCode(), t.getDefaultUnit(), t.getSortOrder(), t.isActive(),
-                        counts.getOrDefault(t.getId(), 0L), t.getCostBasis(), t.getVersion()))
+                        counts.getOrDefault(t.getId(), 0L), t.getCostBasis(), t.getVersion(), costs ? t.getStandardPrice() : null, t.isBulkPricing()))
                 .toList();
     }
 

@@ -36,7 +36,20 @@ public final class ProductDtos {
 
     /** Costos sólo con COSTS_VIEW; el precio comercial calculado es visible para ventas. */
     public record PricingSummary(boolean valid, List<PricingModel.Issue> errors, BigDecimal unitPrice, BigDecimal materialsCost,
-                                 BigDecimal manufacturingCost, BigDecimal totalCost, String markupStrategy, BigDecimal markupPercent) {}
+                                 BigDecimal manufacturingCost, BigDecimal totalCost, String markupStrategy, BigDecimal markupPercent,
+                                 BigDecimal laborCost, BigDecimal optionsCost, PricingModel.PricingMode pricingMode, BigDecimal basePrice) {}
+
+    /** Mano de obra fija. amount sólo con COSTS_VIEW; el proveedor es información complementaria del concepto. */
+    public record LaborDto(Long id, PricingModel.LaborConcept concept, String label, BigDecimal amount, boolean pending, Long supplierId,
+                           String supplierName, String supplierServiceType, String notes) {}
+
+    /** Material compatible de una opción. productCost sólo con COSTS_VIEW. */
+    public record OptionMaterialDto(Long materialId, String name, Long typeId, String typeName, FileService.FileDto image,
+                                    BigDecimal productCost, boolean pending, boolean active) {}
+
+    public record OptionDto(Long id, PricingModel.OptionKind kind, String label, PricingModel.OptionPricing pricing, BigDecimal quantity,
+                            String unitCode, PricingModel.Scaling scaling, boolean required, List<Long> typeIds, List<String> typeNames,
+                            Long defaultMaterialId, String defaultMaterialName, List<OptionMaterialDto> materials) {}
 
     /** Referencia histórica previa a la segunda iteración (sólo lectura, sólo con COSTS_VIEW). */
     public record LegacyReference(String name, BigDecimal baseCost, BigDecimal fixedPrice) {}
@@ -49,7 +62,9 @@ public final class ProductDtos {
                                 String packagingMode, BigDecimal freightCost, String freightMode, CustomDimensionsConfig customDimensions,
                                 List<ProductMaterialDto> materials, List<ImageDto> images, List<SupplierLinkDto> suppliers,
                                 PricingSummary pricing, List<String> setupWarnings, LegacyReference legacy, boolean costsVisible,
-                                Instant createdAt, Instant updatedAt, String createdByName, String updatedByName, Long version) {}
+                                Instant createdAt, Instant updatedAt, String createdByName, String updatedByName, Long version,
+                                List<LaborDto> labor, BigDecimal laborTotal, List<OptionDto> options, PricingModel.PricingMode pricingMode,
+                                BigDecimal basePrice, boolean freightAdjustable, boolean packagingAdjustable) {}
 
     /**
      * costBasis: PER_UNIT (cantidad × precio del material) o PER_PRODUCT (precio del carpintero por este mueble).
@@ -85,7 +100,7 @@ public final class ProductDtos {
             @Size(max = 500) String specialDimensions,
             @Pattern(regexp = "MARKUP_ON_COST|MARGIN_ON_SALE", message = "Estrategia no válida.") String markupStrategy,
             @DecimalMin("0") @DecimalMax("1000") BigDecimal markupPercent,
-            @DecimalMin(value = "0", message = "El embalaje no puede ser negativo.") BigDecimal packagingCost,
+            @DecimalMin(value = "0", message = "El emplaye no puede ser negativo.") BigDecimal packagingCost,
             @Pattern(regexp = "IN_COST|SEPARATE_CHARGE|ABSORBED") String packagingMode,
             @DecimalMin(value = "0", message = "El flete no puede ser negativo.") BigDecimal freightCost,
             @Pattern(regexp = "IN_COST|SEPARATE_CHARGE|ABSORBED") String freightMode,
@@ -97,7 +112,61 @@ public final class ProductDtos {
             @DecimalMin(value = "0", message = "La medida mínima no puede ser negativa.") BigDecimal customMinMeasure,
             @DecimalMin(value = "0", message = "La medida máxima no puede ser negativa.") BigDecimal customMaxMeasure,
             @Valid List<MaterialItem> materials,
-            Long version) {}
+            Long version,
+            @Valid @Size(max = 20, message = "Máximo 20 conceptos de mano de obra.") List<LaborItem> labor,
+            @Valid @Size(max = 20, message = "Máximo 20 opciones personalizables.") List<OptionItem> options,
+            PricingModel.PricingMode pricingMode,
+            @DecimalMin(value = "0.01", message = "El precio base debe ser mayor a cero.") @Digits(integer = 12, fraction = 2, message = "Usa máximo dos decimales.") BigDecimal basePrice,
+            Boolean freightAdjustable,
+            Boolean packagingAdjustable,
+            @Valid @Size(max = 30, message = "Máximo 30 fotografías.") List<ImageItem> images) {
+        /** Compatibilidad: solicitud sin mano de obra, opciones ni fotografías (no las modifica). */
+        public ProductRequest(String baseCode, Long categoryId, Boolean active, Integer manufacturingTimeValue, Integer manufacturingTimeMax,
+                              Product.TimeUnit manufacturingTimeUnit, String internalNotes, String dimensionUnit, BigDecimal length,
+                              BigDecimal width, BigDecimal height, BigDecimal diameter, String specialDimensions, String markupStrategy,
+                              BigDecimal markupPercent, BigDecimal packagingCost, String packagingMode, BigDecimal freightCost,
+                              String freightMode, Boolean customDimensionsEnabled, PricingModel.Dimension referenceDimension,
+                              PricingModel.AdjustmentMethod adjustmentMethod, PricingModel.ReferenceSource referenceCostSource,
+                              BigDecimal supplierReferenceCost, BigDecimal customMinMeasure, BigDecimal customMaxMeasure,
+                              List<MaterialItem> materials, Long version) {
+            this(baseCode, categoryId, active, manufacturingTimeValue, manufacturingTimeMax, manufacturingTimeUnit, internalNotes,
+                    dimensionUnit, length, width, height, diameter, specialDimensions, markupStrategy, markupPercent, packagingCost,
+                    packagingMode, freightCost, freightMode, customDimensionsEnabled, referenceDimension, adjustmentMethod,
+                    referenceCostSource, supplierReferenceCost, customMinMeasure, customMaxMeasure, materials, version,
+                    null, null, null, null, null, null, null);
+        }
+    }
+
+    /** Concepto de mano de obra fija. amount vacío = pendiente. El proveedor es opcional e independiente del concepto. */
+    public record LaborItem(@NotNull(message = "Indica el concepto de mano de obra.") PricingModel.LaborConcept concept,
+                            @Size(max = 120) String label,
+                            @DecimalMin(value = "0", message = "La mano de obra no puede ser negativa.")
+                            @Digits(integer = 10, fraction = 2, message = "Usa máximo dos decimales.") BigDecimal amount,
+                            Long supplierId,
+                            @Size(max = 500) String notes) {}
+
+    /** Material compatible de una opción; productCost: importe en este mueble (sólo PER_PRODUCT, vacío = pendiente). */
+    public record OptionMaterialItem(@NotNull(message = "Selecciona el material.") Long materialId,
+                                     @DecimalMin(value = "0", message = "El importe no puede ser negativo.")
+                                     @Digits(integer = 10, fraction = 2, message = "Usa máximo dos decimales.") BigDecimal productCost) {}
+
+    /**
+     * Opción personalizable. CONSUMPTION: consumo × precio vigente del material elegido; elegibles: los de typeIds o, si se
+     * indican, sólo los de materials. PER_PRODUCT: materials con su importe particular en este mueble.
+     */
+    public record OptionItem(Long id,
+                             @NotNull(message = "Indica el tipo de opción.") PricingModel.OptionKind kind,
+                             @Size(max = 80) String label,
+                             @NotNull(message = "Indica cómo se calcula la opción.") PricingModel.OptionPricing pricing,
+                             @DecimalMin(value = "0.0001", message = "El consumo debe ser mayor a cero.")
+                             @Digits(integer = 8, fraction = 4, message = "Usa máximo cuatro decimales.") BigDecimal quantity,
+                             PricingModel.Scaling scaling,
+                             List<Long> typeIds,
+                             @Valid List<OptionMaterialItem> materials,
+                             Long defaultMaterialId,
+                             Boolean required) {}
+
+    public record ImageItem(@NotNull Long fileId, Boolean main) {}
 
     public record SupplierItem(@NotNull Long supplierId, @DecimalMin("0") BigDecimal cost, @Min(0) Integer leadTimeDays,
                                @Size(max = 300) String notes) {}

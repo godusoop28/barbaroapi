@@ -30,4 +30,7 @@ public class Supplier extends TimestampedEntity {
     private String notes;
     @Column(nullable = false)
     private boolean active = true;
+    /** Servicio que presta (CARPENTRY, UPHOLSTERY, FREIGHT, PACKAGING, MATERIALS, OTHER). null = pendiente de clasificar. */
+    @Column(name = "service_type")
+    private String serviceType;
 }

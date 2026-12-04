@@ -56,7 +56,7 @@ class CatalogSeedIntegrationTest extends IntegrationTest {
         assertThat(first.status).isEqualTo("OK");
         assertThat(first.errors).isEmpty();
         assertThat(count("select count(*) from categories")).isEqualTo(16);
-        assertThat(count("select count(*) from material_types where active")).isEqualTo(10);
+        assertThat(count("select count(*) from material_types where active")).isEqualTo(11);   // 10 del catálogo + «Cantera» (V12, estructura sin variedades)
         assertThat(count("select count(*) from catalog_material_sources")).isEqualTo(93);
         assertThat(count("select count(*) from catalog_product_sources")).isEqualTo(98);
         assertThat(count("select count(*) from catalog_seed_runs")).isEqualTo(1);

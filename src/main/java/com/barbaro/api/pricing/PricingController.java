@@ -36,6 +36,13 @@ public class PricingController {
         return service.calculate(req);
     }
 
+    @GetMapping("/pricing/configurator/{productId}")
+    @PreAuthorize("hasAuthority('PRODUCTS_VIEW')")
+    @Operation(summary = "Configuración para personalizar el producto al cotizar: mano de obra fija (bloqueada), opciones habilitadas y materiales compatibles")
+    public ConfiguratorDto configurator(@PathVariable Long productId) {
+        return service.configurator(productId, false);
+    }
+
     @PostMapping("/pricing/composition-preview")
     @PreAuthorize("hasAuthority('COSTS_VIEW')")
     @Operation(summary = "Vista previa del costo de una composición de materiales (ficha de producto)")

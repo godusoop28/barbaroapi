@@ -14,19 +14,17 @@ import static com.barbaro.api.pricing.PricingModel.*;
  *
  * <h3>Secuencia (docs/MOTOR_PRECIOS.md)</h3>
  * <ol>
- *   <li>Importe de cada material de la composición: cantidad × precio autorizado, con la regla del material
- *       (cada regla tiene una base explícita; un material nunca se cuenta dos veces).</li>
- *   <li>Costo de referencia: suma de materiales, o costo confirmado por el proveedor si el producto lo indica
- *       (nunca se suman ambos: representan la misma fabricación).</li>
- *   <li>Medidas personalizadas (opcional): factor = medida solicitada / medida original.
- *       <ul>
- *         <li>A · Proporcional: costo = costo de referencia × medida solicitada / medida original (regla de tres).</li>
- *         <li>B · Por componentes: cantidades escalables × factor (lineal o de superficie), fijas sin cambio;
- *             se recalculan los importes. El factor NO se vuelve a aplicar al total.</li>
- *       </ul></li>
- *   <li>Costo de fabricación.</li>
- *   <li>Embalaje y flete del producto según su modalidad (sin ajuste por medidas).</li>
- *   <li>Costo total y precio de venta (incremento sobre costo o margen sobre venta).</li>
+ *   <li>Mano de obra fija del producto (carpintería, tapicería, otros). No cambia al personalizar.</li>
+ *   <li>Materiales fijos de la composición: cantidad × precio autorizado, con la regla del material.</li>
+ *   <li>Opciones personalizables: el material elegido de cada opción (consumo × precio vigente, o importe
+ *       particular del material en este mueble). La selección sustituye a la predeterminada: nunca se suman dos.</li>
+ *   <li>Costo de referencia = mano de obra + materiales fijos + opciones, o el costo confirmado por el proveedor
+ *       (que sustituye mano de obra y materiales fijos) + opciones.</li>
+ *   <li>Medidas personalizadas (opcional): A · proporcional (regla de tres) o B · por componentes
+ *       (la mano de obra fija no se escala).</li>
+ *   <li>Emplaye y flete según su modalidad (incluido, cargo independiente o absorbido; nunca dos a la vez).</li>
+ *   <li>Precio de venta según la modalidad del producto: calculado (estrategia de ganancia), precio base
+ *       + ajustes por personalización (la diferencia de costo lleva la misma estrategia) o precio fijo.</li>
  *   <li>Cantidad, descuento autorizado, IVA (interruptor) e importe final.</li>
  * </ol>
  */
@@ -48,55 +46,98 @@ public class PricingEngine {
                 : p.custom();
         boolean supplierSource = cfg.enabled() && cfg.source() == ReferenceSource.SUPPLIER;
         List<MaterialLine> lines = in.materials() == null ? List.of() : in.materials();
+        List<LaborLine> laborLines = in.labor() == null ? List.of() : in.labor();
+        List<OptionChoice> optionLines = in.options() == null ? List.of() : in.options();
+        PricingMode mode = p.pricingMode() == null ? PricingMode.COST_PLUS : p.pricingMode();
 
-        // ---- 1. Materiales a las medidas originales
-        // Con costo de proveedor como referencia, los materiales son informativos: sus faltantes no bloquean.
-        List<Issue> materialIssues = supplierSource ? warnings : errors;
-        List<MaterialResult> baseMaterials = evaluate(lines, BigDecimal.ONE, BigDecimal.ONE, materialIssues);
+        // ---- 1. Mano de obra fija
+        // Con costo de proveedor como referencia, mano de obra y materiales fijos son informativos.
+        List<Issue> fabricationIssues = supplierSource ? warnings : errors;
+        List<LaborResult> labor = new ArrayList<>();
+        BigDecimal laborCost = BigDecimal.ZERO;
+        for (LaborLine l : laborLines) {
+            boolean pending = l.amount() == null || l.amount().signum() < 0;
+            if (pending) {
+                fabricationIssues.add(new Issue("LABOR_PENDING", "Falta el importe de «" + l.label() + "» de " + p.code() + ". Captúralo en la ficha del producto.", null));
+            } else {
+                laborCost = laborCost.add(l.amount());
+            }
+            labor.add(new LaborResult(l.concept(), l.label(), pending ? null : Money.internal(l.amount()), l.supplierId(), l.supplierName(), pending));
+        }
+        laborCost = Money.internal(laborCost);
+
+        // ---- 2. Materiales fijos a las medidas originales
+        List<MaterialResult> baseMaterials = evaluate(lines, BigDecimal.ONE, BigDecimal.ONE, fabricationIssues);
         BigDecimal materialsCost = sum(baseMaterials);
 
-        // ---- 2. Costo de referencia
+        // ---- 3. Opciones personalizables (siempre cuentan, también con costo de proveedor)
+        List<OptionResult> baseOptions = evaluateOptions(optionLines, BigDecimal.ONE, BigDecimal.ONE, errors);
+        BigDecimal optionsCost = sumOptions(baseOptions);
+
+        // ---- 4. Costo de referencia
         BigDecimal referenceCost;
         if (supplierSource) {
             if (!Money.isPositive(cfg.supplierReferenceCost())) {
                 errors.add(new Issue("MISSING_SUPPLIER_COST", "Falta el costo confirmado por el proveedor para la medida original de " + p.code() + ".", null));
-                referenceCost = BigDecimal.ZERO;
+                referenceCost = optionsCost;
             } else {
-                referenceCost = Money.internal(cfg.supplierReferenceCost());
+                referenceCost = Money.internal(cfg.supplierReferenceCost().add(optionsCost));
             }
         } else {
-            if (lines.isEmpty()) {
-                errors.add(new Issue("NO_COMPOSITION", "El producto " + p.code() + " no tiene materiales configurados. Selecciónalos en su ficha para calcular el costo.", null));
+            if (lines.isEmpty() && laborLines.isEmpty() && optionLines.isEmpty() && mode == PricingMode.COST_PLUS) {
+                errors.add(new Issue("NO_COMPOSITION", "El producto " + p.code() + " no tiene mano de obra, materiales ni opciones configurados. Complétalos en su ficha para calcular el costo.", null));
             }
-            referenceCost = materialsCost;
+            referenceCost = Money.internal(laborCost.add(materialsCost).add(optionsCost));
         }
 
-        // ---- 3. Medidas personalizadas
+        // ---- 5. Medidas personalizadas
         CustomResult custom = null;
         List<MaterialResult> shownMaterials = baseMaterials;
+        List<OptionResult> shownOptions = baseOptions;
         BigDecimal manufacturing = referenceCost;
         if (in.custom() != null) {
-            Adjusted adj = adjust(in.custom(), p, cfg, lines, referenceCost, supplierSource, errors, materialIssues);
+            Adjusted adj = adjust(in.custom(), p, cfg, lines, optionLines, laborCost, referenceCost, supplierSource, errors, fabricationIssues);
             if (adj != null) {
                 custom = adj.result;
                 manufacturing = adj.result.adjustedCost();
                 if (adj.materials != null) shownMaterials = adj.materials;
+                if (adj.options != null) shownOptions = adj.options;
             }
         }
 
+        if (!supplierSource) {
+            for (LaborResult l : labor) {
+                if (!l.pending()) steps.add(new Step("COST", l.label() + " (mano de obra fija)", l.supplierName() == null ? null : "Proveedor: " + l.supplierName(), Money.money(l.amount())));
+            }
+        }
         if (!supplierSource || custom == null || custom.method() == AdjustmentMethod.BY_COMPONENTS) {
-            for (MaterialResult m : shownMaterials) {
-                if (m.pending()) continue;
-                if (m.costBasis() == CostBasis.PER_PRODUCT) {
-                    steps.add(new Step("COST", m.name(), m.ruleDescription(), Money.money(m.amount())));
-                    continue;
+            if (!supplierSource) {
+                for (MaterialResult m : shownMaterials) {
+                    if (m.pending()) continue;
+                    if (m.costBasis() == CostBasis.PER_PRODUCT) {
+                        steps.add(new Step("COST", m.name(), m.ruleDescription(), Money.money(m.amount())));
+                        continue;
+                    }
+                    steps.add(new Step("COST", m.name(), qtyText(m.quantity()) + " " + m.unitCode() + " × $" + Money.money(m.unitPrice()).toPlainString()
+                            + (m.ruleDescription() == null ? "" : " · " + m.ruleDescription()), Money.money(m.amount())));
                 }
-                steps.add(new Step("COST", m.name(), qtyText(m.quantity()) + " " + m.unitCode() + " × $" + Money.money(m.unitPrice()).toPlainString()
-                        + (m.ruleDescription() == null ? "" : " · " + m.ruleDescription()), Money.money(m.amount())));
+            }
+            for (OptionResult o : shownOptions) {
+                if (o.pending() || o.materialId() == null) continue;
+                String detail = o.pricing() == OptionPricing.PER_PRODUCT ? "Importe para este mueble"
+                        : qtyText(o.quantity()) + " " + o.unitCode() + " × $" + Money.money(o.unitPrice()).toPlainString()
+                        + (o.ruleDescription() == null ? "" : " · " + o.ruleDescription());
+                steps.add(new Step("COST", o.label() + ": " + o.materialName(), detail, Money.money(o.amount())));
             }
         }
         if (supplierSource) {
-            steps.add(new Step("COST", "Costo confirmado por el proveedor (medida original)", null, Money.money(referenceCost)));
+            steps.add(new Step("COST", "Costo confirmado por el proveedor (medida original)", null, Money.money(Money.nz(cfg.supplierReferenceCost()))));
+            if (custom != null && custom.method() == AdjustmentMethod.PROPORTIONAL) {
+                for (OptionResult o : shownOptions) {
+                    if (o.pending() || o.materialId() == null) continue;
+                    steps.add(new Step("COST", o.label() + ": " + o.materialName(), null, Money.money(o.amount())));
+                }
+            }
         }
         if (custom != null) {
             steps.add(new Step("COST", "Costo de referencia", custom.originalMeasure().stripTrailingZeros().toPlainString() + " " + custom.unit(),
@@ -111,11 +152,16 @@ public class PricingEngine {
         manufacturing = Money.internal(manufacturing);
         steps.add(new Step("COST", "Costo de fabricación", null, Money.money(manufacturing)));
 
-        // ---- 4. Embalaje y flete (determinados por el producto)
-        BigDecimal packaging = Money.nz(p.packagingCost());
-        BigDecimal freight = Money.nz(p.freightCost());
+        // ---- 6. Emplaye y flete (modalidad del producto; importe ajustable por partida si el producto lo permite)
+        BigDecimal packaging = in.packagingOverride() != null ? in.packagingOverride() : Money.nz(p.packagingCost());
+        BigDecimal freight = in.freightOverride() != null ? in.freightOverride() : Money.nz(p.freightCost());
+        if (packaging.signum() < 0 || freight.signum() < 0) {
+            errors.add(new Issue("INVALID_CHARGE", "El flete y el emplaye no pueden ser negativos.", null));
+            packaging = packaging.max(BigDecimal.ZERO);
+            freight = freight.max(BigDecimal.ZERO);
+        }
         BigDecimal inCost = BigDecimal.ZERO, absorbed = BigDecimal.ZERO, sepPackaging = BigDecimal.ZERO, sepFreight = BigDecimal.ZERO;
-        for (Charge ch : List.of(new Charge("Embalaje", packaging, p.packagingMode()), new Charge("Flete", freight, p.freightMode()))) {
+        for (Charge ch : List.of(new Charge("Emplaye", packaging, p.packagingMode()), new Charge("Flete", freight, p.freightMode()))) {
             if (ch.amount.signum() == 0 || ch.mode == null) continue;
             switch (ch.mode) {
                 case IN_COST -> {
@@ -127,36 +173,73 @@ public class PricingEngine {
                     steps.add(new Step("COST", ch.label + " (absorbido por Barbaro)", null, Money.money(ch.amount)));
                 }
                 case SEPARATE_CHARGE -> {
-                    if (ch.label.equals("Embalaje")) sepPackaging = sepPackaging.add(ch.amount); else sepFreight = sepFreight.add(ch.amount);
+                    if (ch.label.equals("Emplaye")) sepPackaging = sepPackaging.add(ch.amount); else sepFreight = sepFreight.add(ch.amount);
                     steps.add(new Step("PRICE", ch.label + " (cargo independiente)", null, Money.money(ch.amount)));
                 }
             }
         }
 
-        // ---- 5. Costo total
+        // ---- 7. Costo total
         BigDecimal costForPrice = Money.internal(manufacturing.add(inCost));
         BigDecimal totalCost = Money.internal(costForPrice.add(absorbed));
         steps.add(new Step("COST", "Costo total", null, Money.money(totalCost)));
 
-        // ---- 6. Precio de venta
+        // ---- 8. Precio de venta según la modalidad
         MarkupStrategy strategy = p.markupStrategy() != null ? p.markupStrategy() : in.globalMarkupStrategy();
         BigDecimal pct = p.markupStrategy() != null ? p.markupPercent() : in.globalMarkupPercent();
-        BigDecimal unitPrice;
-        if (strategy == null || pct == null) {
-            errors.add(new Issue("MISSING_MARKUP", "Falta definir la estrategia de ganancia (incremento o margen) en Configuración comercial o en el producto.", null));
-            unitPrice = Money.zero();
-        } else if (strategy == MarkupStrategy.MARGIN_ON_SALE && pct.compareTo(Money.HUNDRED) >= 0) {
-            errors.add(new Issue("INVALID_MARGIN", "El margen sobre venta debe ser menor a 100%.", null));
-            unitPrice = Money.zero();
-        } else {
-            unitPrice = Money.money(applyMarkup(costForPrice, strategy, pct));
-            String how = strategy == MarkupStrategy.MARKUP_ON_COST
-                    ? "Incremento de " + pct.stripTrailingZeros().toPlainString() + "% sobre el costo"
-                    : "Margen de " + pct.stripTrailingZeros().toPlainString() + "% sobre el precio de venta";
-            steps.add(new Step("PRICE", "Precio unitario", how, unitPrice));
+        BigDecimal unitPrice = Money.zero();
+        BigDecimal adjustment = null;
+        switch (mode) {
+            case COST_PLUS -> {
+                if (markupError(strategy, pct, errors)) break;
+                unitPrice = Money.money(applyMarkup(costForPrice, strategy, pct));
+                steps.add(new Step("PRICE", "Precio unitario", markupText(strategy, pct), unitPrice));
+            }
+            case FIXED_PRICE -> {
+                if (!Money.isPositive(p.basePrice())) {
+                    errors.add(new Issue("BASE_PRICE_PENDING", "Falta el precio fijo de " + p.code() + ". Captúralo en la ficha del producto.", null));
+                    break;
+                }
+                unitPrice = Money.money(p.basePrice());
+                steps.add(new Step("PRICE", "Precio unitario", "Precio fijo del producto (la personalización no lo modifica)", unitPrice));
+            }
+            case BASE_PLUS_OPTIONS -> {
+                if (!Money.isPositive(p.basePrice())) {
+                    errors.add(new Issue("BASE_PRICE_PENDING", "Falta el precio base de " + p.code() + ". Captúralo en la ficha del producto.", null));
+                    break;
+                }
+                BigDecimal base = Money.money(p.basePrice());
+                steps.add(new Step("PRICE", "Precio base", "Configuración predeterminada", base));
+                PricingResult def = calculate(new PricingInput(new ProductData(p.id(), p.code(), p.markupStrategy(), p.markupPercent(),
+                        p.packagingCost(), p.packagingMode(), p.freightCost(), p.freightMode(), p.dimensionUnit(), p.dimensions(), p.custom(),
+                        PricingMode.COST_PLUS, null), lines, null, in.globalMarkupStrategy(), in.globalMarkupPercent(), false, in.taxRate(), 1,
+                        null, null, laborLines, in.defaultOptions() == null ? optionLines : in.defaultOptions(), null, null, null));
+                boolean defaultReady = def.errors().stream().allMatch(e -> "MISSING_MARKUP".equals(e.code()) || "INVALID_MARGIN".equals(e.code()));
+                if (!defaultReady) {
+                    errors.add(new Issue("DEFAULT_CONFIG_PENDING", "La configuración predeterminada de " + p.code()
+                            + " tiene importes pendientes; no es posible calcular el ajuste por personalización.", null));
+                    break;
+                }
+                BigDecimal delta = Money.internal(costForPrice.subtract(def.costForPrice()));
+                if (delta.signum() == 0) {
+                    adjustment = Money.zero();
+                    unitPrice = base;
+                } else {
+                    if (markupError(strategy, pct, errors)) break;
+                    adjustment = Money.money(applyMarkup(delta, strategy, pct));
+                    unitPrice = base.add(adjustment);
+                    steps.add(new Step("PRICE", "Ajuste por personalización", markupText(strategy, pct) + " sobre la diferencia de costo", adjustment));
+                }
+                if (unitPrice.signum() <= 0) {
+                    errors.add(new Issue("INVALID_PRICE", "El precio resultante de " + p.code() + " no es válido. Revisa el precio base y las opciones.", null));
+                    unitPrice = Money.zero();
+                    break;
+                }
+                steps.add(new Step("PRICE", "Precio unitario", null, unitPrice));
+            }
         }
 
-        // ---- 7. Cantidad, descuento, IVA
+        // ---- 9. Cantidad, descuento, IVA
         BigDecimal gross = Money.money(unitPrice.multiply(BigDecimal.valueOf(qty)));
         if (qty > 1) steps.add(new Step("PRICE", "Importe por " + qty + " piezas", null, gross));
         BigDecimal discount = discountAmount(gross, in.discountType(), in.discountValue(), errors);
@@ -181,7 +264,59 @@ public class PricingEngine {
                 p.packagingMode(), Money.money(freight), p.freightMode(), Money.money(costForPrice), Money.money(totalCost),
                 strategy, pct, unitPrice, qty, gross, discount, net, in.applyTax(), taxRate, tax, total,
                 Money.money(sepFreight.multiply(BigDecimal.valueOf(qty))), Money.money(sepPackaging.multiply(BigDecimal.valueOf(qty))),
-                profit, marginPct, custom);
+                profit, marginPct, custom, List.copyOf(labor), Money.money(laborCost), List.copyOf(shownOptions), Money.money(optionsCost),
+                mode, p.basePrice() == null ? null : Money.money(p.basePrice()), adjustment);
+    }
+
+    private static boolean markupError(MarkupStrategy strategy, BigDecimal pct, List<Issue> errors) {
+        if (strategy == null || pct == null) {
+            errors.add(new Issue("MISSING_MARKUP", "Falta definir la estrategia de ganancia (incremento o margen) en Configuración comercial o en el producto.", null));
+            return true;
+        }
+        if (strategy == MarkupStrategy.MARGIN_ON_SALE && pct.compareTo(Money.HUNDRED) >= 0) {
+            errors.add(new Issue("INVALID_MARGIN", "El margen sobre venta debe ser menor a 100%.", null));
+            return true;
+        }
+        return false;
+    }
+
+    private static String markupText(MarkupStrategy strategy, BigDecimal pct) {
+        return strategy == MarkupStrategy.MARKUP_ON_COST
+                ? "Incremento de " + pct.stripTrailingZeros().toPlainString() + "% sobre el costo"
+                : "Margen de " + pct.stripTrailingZeros().toPlainString() + "% sobre el precio de venta";
+    }
+
+    // =================================================================== opciones personalizables
+
+    /** Importe del material elegido en cada opción. linear/area: factores de escalado (1 = medidas originales). */
+    static List<OptionResult> evaluateOptions(List<OptionChoice> options, BigDecimal linear, BigDecimal area, List<Issue> issues) {
+        List<OptionResult> out = new ArrayList<>();
+        for (OptionChoice o : options) {
+            MaterialLine l = o.line();
+            if (l == null) {
+                if (o.required()) issues.add(new Issue("OPTION_NOT_SELECTED", "Selecciona " + o.label().toLowerCase(Locale.ROOT) + " para cotizar.", null));
+                out.add(new OptionResult(o.optionId(), o.kind(), o.label(), o.pricing(), null, null, null, null, null, null, null, null, o.required()));
+                continue;
+            }
+            List<Issue> local = new ArrayList<>();
+            MaterialResult m = evaluate(l, linear, area, local);
+            for (Issue i : local) {
+                String msg = "PRODUCT_COST_PENDING".equals(i.code())
+                        ? "Falta el importe de «" + l.name() + "» para " + o.label().toLowerCase(Locale.ROOT) + " en este mueble. Configúralo en la ficha del producto."
+                        : i.message();
+                issues.add(new Issue(i.code(), msg, i.materialId()));
+            }
+            out.add(new OptionResult(o.optionId(), o.kind(), o.label(), o.pricing(), l.materialId(), l.name(), l.typeName(),
+                    m.costBasis() == CostBasis.PER_PRODUCT ? null : m.quantity(), m.costBasis() == CostBasis.PER_PRODUCT ? null : l.unitCode(),
+                    m.unitPrice(), m.amount(), m.ruleDescription(), m.pending()));
+        }
+        return out;
+    }
+
+    private static BigDecimal sumOptions(List<OptionResult> list) {
+        BigDecimal t = BigDecimal.ZERO;
+        for (OptionResult o : list) if (!o.pending() && o.amount() != null) t = t.add(o.amount());
+        return Money.internal(t);
     }
 
     // =================================================================== materiales
@@ -318,10 +453,10 @@ public class PricingEngine {
 
     // =================================================================== medidas personalizadas
 
-    private record Adjusted(CustomResult result, List<MaterialResult> materials) {}
+    private record Adjusted(CustomResult result, List<MaterialResult> materials, List<OptionResult> options) {}
 
-    private Adjusted adjust(CustomRequest req, ProductData p, CustomConfig cfg, List<MaterialLine> lines, BigDecimal referenceCost,
-                            boolean supplierSource, List<Issue> errors, List<Issue> materialIssues) {
+    private Adjusted adjust(CustomRequest req, ProductData p, CustomConfig cfg, List<MaterialLine> lines, List<OptionChoice> optionLines,
+                            BigDecimal laborCost, BigDecimal referenceCost, boolean supplierSource, List<Issue> errors, List<Issue> materialIssues) {
         if (!cfg.enabled() || cfg.referenceDimension() == null) {
             errors.add(new Issue("CUSTOM_DISABLED", "El producto " + p.code() + " no está habilitado para medidas personalizadas.", null));
             return null;
@@ -366,6 +501,7 @@ public class PricingEngine {
         AdjustmentMethod method = cfg.method() == null ? AdjustmentMethod.PROPORTIONAL : cfg.method();
         BigDecimal adjusted;
         List<MaterialResult> mats = null;
+        List<OptionResult> opts = null;
         if (method == AdjustmentMethod.PROPORTIONAL) {
             // Regla de tres: costo × medida solicitada / medida original (sin redondear el factor antes)
             adjusted = Money.internal(referenceCost.multiply(target).divide(original, FACTOR_SCALE, RoundingMode.HALF_UP));
@@ -375,7 +511,8 @@ public class PricingEngine {
                 return null;
             }
             BigDecimal area = BigDecimal.ONE;
-            boolean needsArea = lines.stream().anyMatch(l -> l.scaling() == Scaling.AREA);
+            boolean needsArea = lines.stream().anyMatch(l -> l.scaling() == Scaling.AREA)
+                    || optionLines.stream().anyMatch(o -> o.line() != null && o.line().scaling() == Scaling.AREA);
             if (needsArea) {
                 BigDecimal ol = orig.length(), ow = orig.width();
                 if (ol == null || ow == null || ol.signum() <= 0 || ow.signum() <= 0) {
@@ -384,12 +521,14 @@ public class PricingEngine {
                 }
                 area = requested.length().multiply(requested.width()).divide(ol.multiply(ow), FACTOR_SCALE, RoundingMode.HALF_UP);
             }
-            mats = evaluate(lines, factor, area, materialIssues);
-            adjusted = sum(mats);
+            mats = evaluate(lines, factor, area, new ArrayList<>());
+            opts = evaluateOptions(optionLines, factor, area, new ArrayList<>());
+            // La mano de obra fija no se escala con la medida.
+            adjusted = Money.internal(laborCost.add(sum(mats)).add(sumOptions(opts)));
         }
         BigDecimal difference = Money.internal(adjusted.subtract(referenceCost));
         return new Adjusted(new CustomResult(dim, unit, original, target.setScale(4, RoundingMode.HALF_UP).stripTrailingZeros(), factor, method,
-                supplierSource ? ReferenceSource.SUPPLIER : ReferenceSource.MATERIALS, referenceCost, adjusted, difference, orig, requested), mats);
+                supplierSource ? ReferenceSource.SUPPLIER : ReferenceSource.MATERIALS, referenceCost, adjusted, difference, orig, requested), mats, opts);
     }
 
     /** Convierte una medida entre unidades (mm, cm, m, in). Si no se indicó, conserva la original. */

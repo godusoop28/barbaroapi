@@ -23,12 +23,38 @@ public final class PricingDtos {
         }
     }
 
+    /** Material elegido para una opción personalizable del producto. */
+    public record SelectionRequest(@NotNull(message = "Indica la opción.") Long optionId,
+                                   @NotNull(message = "Selecciona el material.") Long materialId) {}
+
+    /**
+     * selections: material elegido por opción (las no indicadas usan su predeterminado).
+     * freightAmount / packagingAmount: importe ajustado en la partida; sólo si el producto lo permite (null = el del producto).
+     */
     public record CalculateRequest(@NotNull(message = "Selecciona un producto.") Long productId,
                                    @Min(value = 1, message = "La cantidad debe ser al menos 1.") @Max(10000) Integer quantity,
                                    DiscountType discountType,
                                    @DecimalMin(value = "0", message = "El descuento no puede ser negativo.") BigDecimal discountValue,
                                    Boolean applyTax,
-                                   @Valid CustomDimensionsRequest customDimensions) {}
+                                   @Valid CustomDimensionsRequest customDimensions,
+                                   @Valid @Size(max = 50) List<SelectionRequest> selections,
+                                   @DecimalMin(value = "0", message = "El flete no puede ser negativo.") BigDecimal freightAmount,
+                                   @DecimalMin(value = "0", message = "El emplaye no puede ser negativo.") BigDecimal packagingAmount) {
+        public CalculateRequest(Long productId, Integer quantity, DiscountType discountType, BigDecimal discountValue, Boolean applyTax,
+                                CustomDimensionsRequest customDimensions) {
+            this(productId, quantity, discountType, discountValue, applyTax, customDimensions, null, null, null);
+        }
+    }
+
+    /** Mano de obra fija aplicada (importe sólo con COSTS_VIEW). */
+    public record LaborLineDto(LaborConcept concept, String label, String supplierName, BigDecimal amount, boolean pending) {}
+
+    /** Opción elegida en la partida. unitPrice/amount sólo con COSTS_VIEW. */
+    public record OptionLineDto(Long optionId, OptionKind kind, String label, Long materialId, String materialName, String typeName,
+                                BigDecimal quantity, String unitCode, BigDecimal unitPrice, BigDecimal amount, boolean pending) {}
+
+    /** Flete o emplaye de la partida. amount: visible si es cargo independiente o con COSTS_VIEW. */
+    public record ChargeDto(ChargeMode mode, BigDecimal amount, BigDecimal productAmount, boolean adjustable, boolean adjusted, String description) {}
 
     /** Información de medidas especiales visible para ventas (sin costos). */
     public record CustomDimensionsDto(Dimension referenceDimension, String unit, BigDecimal originalMeasure, BigDecimal requestedMeasure,
@@ -48,7 +74,25 @@ public final class PricingDtos {
                                   BigDecimal priceDifference, int quantity, BigDecimal grossAmount, BigDecimal discountAmount,
                                   BigDecimal netAmount, boolean applyTax, BigDecimal taxRate, BigDecimal taxAmount, BigDecimal total,
                                   BigDecimal separateFreight, BigDecimal separatePackaging, List<Step> steps, CostDetail cost,
-                                  String notice) {}
+                                  String notice, PricingMode pricingMode, BigDecimal basePrice, BigDecimal personalizationAdjustment,
+                                  List<LaborLineDto> labor, BigDecimal laborTotal, List<OptionLineDto> options,
+                                  ChargeDto freight, ChargeDto packaging, boolean costsVisible) {}
+
+    // ---------------------------------------------------------------- configurador para cotizar
+
+    /** Material elegible en una opción. unitPrice/amount sólo con COSTS_VIEW; priceDelta es comercial (vs. predeterminado, sin IVA). */
+    public record CandidateDto(Long materialId, String name, Long typeId, String typeName, com.barbaro.api.files.FileService.FileDto image,
+                               String unitCode, BigDecimal unitPrice, BigDecimal amount, BigDecimal priceDelta, boolean isDefault,
+                               boolean pending, String pendingReason) {}
+
+    public record ConfiguratorOptionDto(Long id, OptionKind kind, String label, OptionPricing pricing, BigDecimal quantity, String unitCode,
+                                        boolean required, Long defaultMaterialId, List<CandidateDto> candidates) {}
+
+    public record ConfiguratorDto(Long productId, String baseCode, String categoryName, String dimensionsText, String manufacturingTimeText,
+                                  com.barbaro.api.files.FileService.FileDto image, PricingMode pricingMode, BigDecimal basePrice,
+                                  List<LaborLineDto> labor, BigDecimal laborTotal, List<ConfiguratorOptionDto> options,
+                                  ChargeDto freight, ChargeDto packaging, boolean defaultValid, List<Issue> defaultErrors,
+                                  BigDecimal defaultUnitPrice, boolean costsVisible, boolean active) {}
 
     // ---------------------------------------------------------------- vista previa de composición (ficha de producto)
 
@@ -58,15 +102,32 @@ public final class PricingDtos {
                                   Scaling scaling, CostBasis costBasis,
                                   @DecimalMin(value = "0", message = "El precio del carpintero no puede ser negativo.") BigDecimal productCost) {}
 
+    public record PreviewLabor(@NotNull LaborConcept concept, @Size(max = 120) String label,
+                               @DecimalMin(value = "0", message = "La mano de obra no puede ser negativa.") BigDecimal amount) {}
+
+    /** Opción con su material predeterminado (y su importe por mueble si se costea así). */
+    public record PreviewOption(@NotNull OptionKind kind, @Size(max = 80) String label, @NotNull OptionPricing pricing,
+                                @DecimalMin(value = "0") BigDecimal quantity, Scaling scaling, Long defaultMaterialId,
+                                @DecimalMin(value = "0") BigDecimal defaultProductCost) {}
+
     public record CompositionPreviewRequest(Long productId,
                                             @NotNull @Valid List<CompositionItem> materials,
                                             @DecimalMin("0") BigDecimal packagingCost, ChargeMode packagingMode,
                                             @DecimalMin("0") BigDecimal freightCost, ChargeMode freightMode,
-                                            MarkupStrategy markupStrategy, @DecimalMin("0") @DecimalMax("1000") BigDecimal markupPercent) {}
+                                            MarkupStrategy markupStrategy, @DecimalMin("0") @DecimalMax("1000") BigDecimal markupPercent,
+                                            @Valid List<PreviewLabor> labor, @Valid List<PreviewOption> options,
+                                            PricingMode pricingMode, @DecimalMin("0") BigDecimal basePrice) {}
 
+    /**
+     * Resumen de la ficha: costo de fabricación (interno) separado del precio comercial.
+     * unitPrice: precio de la configuración predeterminada (sin IVA), null si no puede determinarse.
+     */
     public record CompositionPreview(boolean valid, List<Issue> errors, List<MaterialResult> materials, int materialsCount,
                                      BigDecimal materialsCost, BigDecimal manufacturingCost, BigDecimal totalCost,
-                                     MarkupStrategy markupStrategy, BigDecimal markupPercent, BigDecimal unitPrice) {}
+                                     MarkupStrategy markupStrategy, BigDecimal markupPercent, BigDecimal unitPrice,
+                                     BigDecimal laborCost, BigDecimal optionsCost, List<OptionResult> options,
+                                     BigDecimal packagingCost, ChargeMode packagingMode, BigDecimal freightCost, ChargeMode freightMode,
+                                     BigDecimal separateCharges, PricingMode pricingMode, BigDecimal basePrice) {}
 
     // ---------------------------------------------------------------- reglas por material
 

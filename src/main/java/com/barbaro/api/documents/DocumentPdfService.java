@@ -82,10 +82,13 @@ public class DocumentPdfService {
     private final SettingsService settings;
     private final FileService files;
     private final ObjectMapper mapper;
+    private final com.barbaro.api.quotations.QuotationItemOptionRepository itemOptions;
 
     public DocumentPdfService(QuotationService quotations, QuotationItemRepository quotationItems, OrderRepository orders,
                               OrderItemRepository orderItems, OrderService orderService, CustomerPaymentRepository payments,
-                              SettingsService settings, FileService files, ObjectMapper mapper) {
+                              SettingsService settings, FileService files, ObjectMapper mapper,
+                              com.barbaro.api.quotations.QuotationItemOptionRepository itemOptions) {
+        this.itemOptions = itemOptions;
         this.quotations = quotations;
         this.quotationItems = quotationItems;
         this.orders = orders;
@@ -110,10 +113,10 @@ public class DocumentPdfService {
 
     // ------------------------------------------------------------------ modelo de impresión (lista blanca)
 
-    /** Partida imprimible: sólo datos comerciales. */
+    /** Partida imprimible: sólo datos comerciales. options: características elegidas (tela, madera…), nunca costos. */
     record Line(String code, String category, Long imageFileId, String description, String dimensions, boolean custom,
                 String materials, String manufacturingTime, int quantity, BigDecimal unitPrice, BigDecimal gross,
-                BigDecimal discount, BigDecimal net) {}
+                BigDecimal discount, BigDecimal net, List<String> options) {}
 
     record PaymentLine(LocalDate date, String folio, String method, String reference, BigDecimal amount, BigDecimal paidAfter,
                        BigDecimal balanceAfter) {}
@@ -131,7 +134,12 @@ public class DocumentPdfService {
     public Pdf quotation(Long id, PdfOptions override) {
         Quotation q = quotations.find(id);
         PdfOptions o = override != null ? override.merged() : PdfOptions.parse(mapper, q.getPdfOptions());
-        List<Line> lines = quotationItems.findByQuotationIdOrderBySortOrderAscIdAsc(id).stream().map(this::line).toList();
+        List<QuotationItem> qItems = quotationItems.findByQuotationIdOrderBySortOrderAscIdAsc(id);
+        Map<Long, List<String>> opts = qItems.isEmpty() ? Map.of()
+                : itemOptions.findByItemIdInOrderBySortOrderAscIdAsc(qItems.stream().map(QuotationItem::getId).toList()).stream()
+                .collect(java.util.stream.Collectors.groupingBy(com.barbaro.api.quotations.QuotationItemOption::getItemId,
+                        java.util.stream.Collectors.mapping(x -> x.getAttributeName() + ": " + x.getOptionName(), java.util.stream.Collectors.toList())));
+        List<Line> lines = qItems.stream().map(i -> line(i, opts.getOrDefault(i.getId(), List.of()))).toList();
         Doc d = new Doc("Cotización", "Cotizacion_" + clean(q.getFolio()), q.getFolio(), q.getQuoteDate(), "Vigencia", q.getValidUntil(),
                 q.getStatus() == Quotation.Status.DRAFT, q.getCustomerName(), q.getCustomerPhone(), q.getCustomerEmail(),
                 q.getResponsibleName(), q.getDeliveryAddress(), q.getNotes(), quotations.terms(q.getTermsSnapshot()), lines,
@@ -141,11 +149,11 @@ public class DocumentPdfService {
         return render(d, o);
     }
 
-    private Line line(QuotationItem i) {
+    private Line line(QuotationItem i, List<String> options) {
         LineSnapshot s = i.getSnapshot();
         return new Line(i.getBaseCode(), i.getCategoryName(), i.getImageFileId(), i.getDescription(), i.getDimensionsText(),
                 s != null && s.isCustomDimensions(), s == null ? null : s.getMaterialsText(), s == null ? null : s.getManufacturingTimeText(),
-                i.getQuantity(), i.getUnitPrice(), i.getGrossAmount(), i.getDiscountAmount(), i.getNetAmount());
+                i.getQuantity(), i.getUnitPrice(), i.getGrossAmount(), i.getDiscountAmount(), i.getNetAmount(), options);
     }
 
     // ------------------------------------------------------------------ pedido
@@ -182,7 +190,18 @@ public class DocumentPdfService {
         return new Line(i.getBaseCode(), i.getCategoryName(), i.getImageFileId(), i.getDescription(), i.getDimensionsText(),
                 s != null && s.isCustomDimensions(), s == null ? null : s.getMaterialsText(), s == null ? null : s.getManufacturingTimeText(),
                 i.getQuantity(), i.getUnitPrice(), i.getGrossAmount() == null ? i.getNetAmount() : i.getGrossAmount(),
-                i.getDiscountAmount(), i.getNetAmount());
+                i.getDiscountAmount(), i.getNetAmount(), optionLines(i.getOptionsText()));
+    }
+
+    /** El texto de opciones del pedido viene como «Tela: Dove · Tela estándar · Madera: Nogal»; se separa por característica. */
+    static List<String> optionLines(String text) {
+        if (text == null || text.isBlank()) return List.of();
+        List<String> out = new ArrayList<>();
+        for (String part : text.split(" · ")) {
+            if (part.contains(": ") || out.isEmpty()) out.add(part);
+            else out.set(out.size() - 1, out.get(out.size() - 1) + " · " + part);
+        }
+        return out;
     }
 
     // ------------------------------------------------------------------ render
@@ -365,6 +384,7 @@ public class DocumentPdfService {
             List<String> desc = new ArrayList<>();
             if (o.on(o.category()) && l.category() != null && !l.category().isBlank()) desc.add("\u0002" + safe(l.category()));
             if (l.description() != null) desc.addAll(wrap(safe(l.description().trim()), sans, 7.8f, dw));
+            for (String opt : l.options()) desc.addAll(wrap(safe(opt), sans, 7.5f, dw).stream().map(s -> "\u0001" + s).toList());
             if (o.on(o.materials()) && l.materials() != null) {
                 desc.addAll(wrap("Materiales: " + safe(l.materials()), sans, 7.5f, dw).stream().map(s -> "\u0001" + s).toList());
             }
@@ -435,7 +455,7 @@ public class DocumentPdfService {
                 if (o.on(o.freight())) rows.add(new String[]{"Flete", money(d.freight())}); else hidden = hidden.add(d.freight());
             }
             if (Money.nz(d.packaging()).signum() > 0) {
-                if (o.on(o.packaging())) rows.add(new String[]{"Embalaje", money(d.packaging())}); else hidden = hidden.add(d.packaging());
+                if (o.on(o.packaging())) rows.add(new String[]{"Emplaye", money(d.packaging())}); else hidden = hidden.add(d.packaging());
             }
             // Si se oculta el desglose, el importe se conserva en una sola línea para que el total cuadre.
             if (hidden.signum() > 0) rows.add(new String[]{"Cargos adicionales", money(hidden)});

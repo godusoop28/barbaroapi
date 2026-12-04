@@ -28,4 +28,9 @@ public class MaterialType extends TimestampedEntity {
     @Enumerated(EnumType.STRING)
     @Column(name = "cost_basis", nullable = false)
     private com.barbaro.api.pricing.PricingModel.CostBasis costBasis = com.barbaro.api.pricing.PricingModel.CostBasis.PER_UNIT;
+    /** Tarifa general por unidad (sólo si bulkPricing): se aplica a todos sus materiales con confirmación. */
+    @Column(name = "standard_price")
+    private java.math.BigDecimal standardPrice;
+    @Column(name = "bulk_pricing", nullable = false)
+    private boolean bulkPricing;
 }

@@ -23,6 +23,10 @@ public interface MaterialRepository extends JpaRepository<Material, Long> {
 
     long countByMaterialTypeId(Long typeId);
 
+    java.util.List<Material> findByMaterialTypeIdInAndActiveTrueOrderByNameAsc(java.util.Collection<Long> typeIds);
+
+    java.util.List<Material> findByMaterialTypeId(Long typeId);
+
     boolean existsByMaterialTypeIdAndNameIgnoreCase(Long typeId, String name);
 
     @Query("select count(m) > 0 from Material m where m.materialTypeId = :typeId and lower(m.name) = lower(:name) and m.id <> :id")

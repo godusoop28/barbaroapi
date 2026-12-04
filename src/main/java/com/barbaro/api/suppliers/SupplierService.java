@@ -27,14 +27,23 @@ public class SupplierService {
 
     public record SupplierDto(Long id, String tradeName, String legalName, String contactName, String phone, String email,
                               String address, String specialties, String paymentTerms, Integer leadTimeDays, String notes,
-                              boolean active, Instant createdAt, Instant updatedAt, Long version) {}
+                              boolean active, Instant createdAt, Instant updatedAt, Long version, String serviceType) {}
+
+    /** Servicio del proveedor, independiente de su nombre: el concepto (p. ej. «Mano de obra de tapicería») es lo que se muestra. */
+    public static final java.util.Set<String> SERVICE_TYPES = java.util.Set.of("CARPENTRY", "UPHOLSTERY", "FREIGHT", "PACKAGING", "MATERIALS", "OTHER");
 
     public record SupplierRequest(@NotBlank(message = "Escribe el nombre comercial.") @Size(max = 150) String tradeName,
                                   @Size(max = 200) String legalName, @Size(max = 150) String contactName,
                                   @Size(max = 40) String phone, @Email(message = "Correo no válido.") @Size(max = 180) String email,
                                   @Size(max = 300) String address, @Size(max = 300) String specialties,
                                   @Size(max = 500) String paymentTerms, @Min(0) @Max(730) Integer leadTimeDays,
-                                  @Size(max = 2000) String notes, Long version) {}
+                                  @Size(max = 2000) String notes, Long version,
+                                  @Pattern(regexp = "CARPENTRY|UPHOLSTERY|FREIGHT|PACKAGING|MATERIALS|OTHER", message = "Servicio no válido.") String serviceType) {
+        public SupplierRequest(String tradeName, String legalName, String contactName, String phone, String email, String address,
+                               String specialties, String paymentTerms, Integer leadTimeDays, String notes, Long version) {
+            this(tradeName, legalName, contactName, phone, email, address, specialties, paymentTerms, leadTimeDays, notes, version, null);
+        }
+    }
 
     public record SupplierProductDto(Long productId, String baseCode, String name, BigDecimal cost, Integer leadTimeDays, String notes) {}
 
@@ -147,11 +156,12 @@ public class SupplierService {
         s.setPaymentTerms(Codes.blankToNull(r.paymentTerms()));
         s.setLeadTimeDays(r.leadTimeDays());
         s.setNotes(Codes.blankToNull(r.notes()));
+        s.setServiceType(Codes.blankToNull(r.serviceType()));
     }
 
     public static SupplierDto toDto(Supplier s) {
         return new SupplierDto(s.getId(), s.getTradeName(), s.getLegalName(), s.getContactName(), s.getPhone(), s.getEmail(),
                 s.getAddress(), s.getSpecialties(), s.getPaymentTerms(), s.getLeadTimeDays(), s.getNotes(), s.isActive(),
-                s.getCreatedAt(), s.getUpdatedAt(), s.getVersion());
+                s.getCreatedAt(), s.getUpdatedAt(), s.getVersion(), s.getServiceType());
     }
 }

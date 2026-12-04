@@ -10,6 +10,8 @@ import java.util.List;
 public interface StoredFileRepository extends JpaRepository<StoredFile, Long> {
     java.util.Optional<StoredFile> findFirstByStorageKeyOrStorageKeyEndingWith(String key, String suffix);
 
+    java.util.Optional<StoredFile> findFirstByContentHashAndPurposeOrderByIdAsc(String contentHash, StoredFile.Purpose purpose);
+
     @Query("select f from StoredFile f where f.linked = false and f.createdAt < :limit")
     List<StoredFile> findOrphans(@Param("limit") Instant limit);
 

@@ -56,6 +56,16 @@ public class Product extends TimestampedEntity {
     /** Histórico: precio comercial fijo anterior (referencia, no se usa en cálculos). */
     @Column(name = "fixed_price", updatable = false, insertable = false)
     private BigDecimal legacyFixedPrice;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "pricing_mode", nullable = false)
+    private PricingModel.PricingMode pricingMode = PricingModel.PricingMode.COST_PLUS;
+    /** Precio comercial base (sin IVA) para BASE_PLUS_OPTIONS y FIXED_PRICE. null = pendiente. */
+    @Column(name = "base_price")
+    private BigDecimal basePrice;
+    @Column(name = "freight_adjustable", nullable = false)
+    private boolean freightAdjustable;
+    @Column(name = "packaging_adjustable", nullable = false)
+    private boolean packagingAdjustable;
     @Column(name = "markup_strategy")
     private String markupStrategy;
     @Column(name = "markup_percent")

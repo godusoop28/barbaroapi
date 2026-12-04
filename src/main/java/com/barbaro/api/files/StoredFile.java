@@ -43,6 +43,8 @@ public class StoredFile {
     private Long createdBy;
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
+    @Column(name = "content_hash")
+    private String contentHash;
 
     /** URL utilizable por el frontend: pública (Cloudinary) o ruta relativa autenticada de la API. */
     public String displayUrl() {
