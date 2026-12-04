@@ -29,6 +29,13 @@ public class ProductMaterial {
     /** Precio del carpintero por este mueble (PER_PRODUCT). null = pendiente. */
     @Column(name = "product_cost")
     private BigDecimal productCost;
+    /** Participación económica: AUTOMATIC, MANUAL (importe en productCost), INCLUDED o INFORMATIVE. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "cost_mode", nullable = false)
+    private PricingModel.MaterialCostMode costMode = PricingModel.MaterialCostMode.AUTOMATIC;
+    /** Concepto de presupuesto que ya incluye este material (costMode = INCLUDED). */
+    @Column(name = "included_in_cost_item_id")
+    private Long includedInCostItemId;
     @Column(name = "unit_code", nullable = false)
     private String unitCode;
     @Enumerated(EnumType.STRING)
@@ -40,6 +47,12 @@ public class ProductMaterial {
     private Instant createdAt;
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
+
+    /** Mantiene cost_basis (histórico) en línea con la participación económica. */
+    public void applyMode(PricingModel.MaterialCostMode mode) {
+        this.costMode = mode;
+        this.costBasis = mode == PricingModel.MaterialCostMode.MANUAL ? PricingModel.CostBasis.PER_PRODUCT : PricingModel.CostBasis.PER_UNIT;
+    }
 
     @PrePersist
     void onCreate() {

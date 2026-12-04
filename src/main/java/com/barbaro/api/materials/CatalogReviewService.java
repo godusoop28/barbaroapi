@@ -51,7 +51,7 @@ public class CatalogReviewService {
                 costs ? rs.getBigDecimal(5) : null, rs.getString(6), rs.getLong(7), rs.getLong(8), rs.getLong(9), rs.getLong(10)));
         List<Note> notes = jdbc.query("""
                 select id, migration, entity_type, entity_id, note, created_at from migration_notes
-                where migration in ('V9', 'V10', 'V11', 'V12') order by id desc limit 500
+                where migration in ('V9', 'V10', 'V11', 'V12', 'V13', 'V14') order by id desc limit 500
                 """, (rs, i) -> new Note(rs.getLong(1), rs.getString(2), rs.getString(3), (Long) rs.getObject(4), rs.getString(5),
                 rs.getTimestamp(6).toInstant()));
         List<PendingMaterial> pending = jdbc.query("""

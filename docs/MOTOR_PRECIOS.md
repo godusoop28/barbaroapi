@@ -1,6 +1,6 @@
 # Motor de costos y precios
 
-> **Tercera iteración (V12):** mano de obra fija, opciones personalizables (tela, madera) y modalidades de precio. Ver `CONFIGURADOR_PRODUCTO.md`.
+> **Tercera iteración (V14):** mano de obra fija, opciones personalizables (tela, madera) y modalidades de precio. Ver `CONFIGURADOR_PRODUCTO.md`.
 
 Implementación: `barbaroapi/src/main/java/com/barbaro/api/pricing/PricingEngine.java` (función pura, sin acceso a base de datos ni evaluación de fórmulas). Pruebas: `PricingEngineTest` (36 casos).
 
@@ -14,6 +14,34 @@ Implementación: `barbaroapi/src/main/java/com/barbaro/api/pricing/PricingEngine
 | **Regla** | Qué le pasa al costo cuando se elige una opción, material o rango comercial |
 | **Estrategia de ganancia** | Incremento sobre costo o margen sobre venta (global o por producto) |
 | **Precio especial** | Precio o costo autorizado para una configuración exacta |
+
+## Método de costo y método de precio (V13)
+
+Son dos decisiones **independientes** por producto:
+
+| Método de costo | Qué suma |
+|---|---|
+| `AUTOMATIC` | Materiales: cantidad × precio vigente. Los presupuestos no se suman (aviso). |
+| `MANUAL` | Presupuestos y costos de fabricación (`product_cost_items`) + materiales con importe manual. |
+| `MIXED` | Presupuestos + materiales calculados + materiales con importe manual. |
+
+Participación de cada material (`product_materials.cost_mode`): `AUTOMATIC` (cantidad × precio),
+`MANUAL` (importe propio del mueble), `INCLUDED` (ya está dentro de un presupuesto: no se suma),
+`INFORMATIVE` (describe el mueble, no interviene). Flete, embalaje y el importe combinado
+«flete y embalaje» se suman según su modo (en el costo, cargo aparte o absorbido).
+
+| Método de precio | Precio de venta |
+|---|---|
+| `AUTOMATIC` | Costo total × estrategia (incremento sobre costo o margen sobre venta) = precio sugerido. |
+| `MANUAL` | Precio establecido (`manual_price`). No cambia al cambiar costos: sólo cambia la ganancia. El precio sugerido se sigue mostrando como referencia. |
+
+* Ganancia, incremento real y margen real son **nulos** (no cero) cuando falta algún costo.
+* Incremento real = ganancia ÷ costo; margen real = ganancia ÷ precio.
+* Con medidas personalizadas y precio establecido: `RECALCULATE` (costo estimado × estrategia), `PROPORTIONAL` (precio × factor) o `SPECIAL` (precio especial autorizado). Por omisión se recalcula si el costo está completo; si no, proporcional.
+* Cada presupuesto se ajusta por regla de tres según su `scaling`: `LINEAR`, `AREA`, `FIXED` o `MANUAL` (pide nuevo importe).
+* Una partida de cotización puede sustituir telas, ajustar consumos, capturar importes de presupuesto o un precio especial (`quotation_items.pricing_overrides`). El producto no cambia y el PDF no muestra costos ni proveedores.
+
+Carga desde el archivo de precios: ver [CARGA_ECONOMICA_EXCEL.md](CARGA_ECONOMICA_EXCEL.md).
 
 ## Madera y carpintería: precio del carpintero por mueble
 

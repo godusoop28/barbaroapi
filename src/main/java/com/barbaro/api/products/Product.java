@@ -98,6 +98,31 @@ public class Product extends TimestampedEntity {
     private BigDecimal customMinMeasure;
     @Column(name = "custom_max_measure")
     private BigDecimal customMaxMeasure;
+    // ---- Método de costo de fabricación y de precio de venta (independientes)
+    @Enumerated(EnumType.STRING)
+    @Column(name = "cost_method", nullable = false)
+    private PricingModel.CostMethod costMethod = PricingModel.CostMethod.AUTOMATIC;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "price_method", nullable = false)
+    private PricingModel.PriceMethod priceMethod = PricingModel.PriceMethod.AUTOMATIC;
+    /** Precio de venta sin IVA establecido por la administradora (priceMethod = MANUAL). */
+    @Column(name = "manual_price")
+    private BigDecimal manualPrice;
+    /** Origen del precio manual: MANUAL, SUGGESTED, CATALOG o FILE. */
+    @Column(name = "manual_price_source")
+    private String manualPriceSource;
+    /** Flete y embalaje combinados (un solo importe, no se divide). */
+    @Column(name = "logistics_cost", nullable = false)
+    private BigDecimal logisticsCost = BigDecimal.ZERO;
+    @Enumerated(EnumType.STRING)
+    @Column(name = "logistics_mode", nullable = false)
+    private ChargeMode logisticsMode = ChargeMode.IN_COST;
+    /** CONFIRMED o FILE_PENDING_VALIDATION (datos tomados de un archivo, por validar). */
+    @Column(name = "cost_validation")
+    private String costValidation;
+    /** Origen de los datos económicos (archivo, hoja, fila). */
+    @Column(name = "economic_source")
+    private String economicSource;
     @Column(name = "created_by")
     private Long createdBy;
     @Column(name = "updated_by")

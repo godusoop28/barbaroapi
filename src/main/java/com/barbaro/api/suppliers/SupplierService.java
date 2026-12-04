@@ -47,6 +47,11 @@ public class SupplierService {
 
     public record SupplierProductDto(Long productId, String baseCode, String name, BigDecimal cost, Integer leadTimeDays, String notes) {}
 
+    /** Presupuesto de referencia de un proveedor dentro de un producto (no es una orden ni un pago). */
+    public record SupplierProductCostDto(Long costItemId, Long productId, String baseCode, String categoryName, String dimensionsText,
+                                         String concept, BigDecimal amount, BigDecimal quantity, BigDecimal total, String scaling,
+                                         java.time.LocalDate budgetDate, String budgetReference, String validationStatus, boolean active) {}
+
     public record SupplierMaterialDto(Long materialId, String code, String name, String typeName, BigDecimal cost, String notes, boolean primary) {}
 
     public record MaterialLink(@NotNull Long materialId, @DecimalMin("0") BigDecimal cost, @Size(max = 300) String notes) {}
@@ -110,6 +115,33 @@ public class SupplierService {
                 where sp.supplier_id = ? order by p.base_code""",
                 (rs, i) -> new SupplierProductDto(rs.getLong(1), rs.getString(2), rs.getString(3), costs ? rs.getBigDecimal(4) : null,
                         (Integer) rs.getObject(5), rs.getString(6)), id);
+    }
+
+    /** Productos con presupuestos de este proveedor: el importe varía por producto y por medida. */
+    @Transactional(readOnly = true)
+    public List<SupplierProductCostDto> productCosts(Long id) {
+        find(id);
+        return jdbc.query("""
+                select ci.id, p.id as product_id, p.base_code, c.name as category_name, p.length, p.width, p.height, p.diameter, p.dimension_unit,
+                       ci.concept, ci.amount, ci.quantity, ci.scaling, ci.budget_date, ci.budget_reference, ci.validation_status, ci.active
+                from product_cost_items ci
+                join products p on p.id = ci.product_id
+                left join categories c on c.id = p.category_id
+                where ci.supplier_id = ?
+                order by p.base_code, ci.sort_order, ci.id""", (rs, i) -> {
+            BigDecimal amount = rs.getBigDecimal("amount");
+            BigDecimal qty = rs.getBigDecimal("quantity");
+            String unit = rs.getString("dimension_unit");
+            String dims = java.util.stream.Stream.of(rs.getBigDecimal("length"), rs.getBigDecimal("width"), rs.getBigDecimal("height"))
+                    .filter(java.util.Objects::nonNull).map(v -> v.stripTrailingZeros().toPlainString())
+                    .collect(java.util.stream.Collectors.joining(" × "));
+            if (!dims.isEmpty()) dims += " " + unit;
+            java.sql.Date d = rs.getDate("budget_date");
+            return new SupplierProductCostDto(rs.getLong("id"), rs.getLong("product_id"), rs.getString("base_code"), rs.getString("category_name"),
+                    dims.isEmpty() ? null : dims, rs.getString("concept"), amount, qty,
+                    amount == null ? null : com.barbaro.api.common.Money.money(amount.multiply(qty)), rs.getString("scaling"),
+                    d == null ? null : d.toLocalDate(), rs.getString("budget_reference"), rs.getString("validation_status"), rs.getBoolean("active"));
+        }, id);
     }
 
     @Transactional(readOnly = true)

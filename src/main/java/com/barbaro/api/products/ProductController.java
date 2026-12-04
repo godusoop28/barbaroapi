@@ -24,12 +24,14 @@ public class ProductController {
 
     @GetMapping
     @PreAuthorize("hasAuthority('PRODUCTS_VIEW')")
-    @Operation(summary = "Listar productos por código, categoría, material o proveedor")
+    @Operation(summary = "Listar productos por código, categoría, material, proveedor, método de costo o estado (READY, COST_PENDING, PRICE_PENDING)")
     public PageResponse<ProductListItem> list(@RequestParam(required = false) String q, @RequestParam(required = false) Long categoryId,
                                               @RequestParam(required = false) Boolean active, @RequestParam(required = false) Long materialId,
-                                              @RequestParam(required = false) Long supplierId, @RequestParam(required = false) Integer page,
+                                              @RequestParam(required = false) Long supplierId,
+                                              @RequestParam(required = false) com.barbaro.api.pricing.PricingModel.CostMethod costMethod,
+                                              @RequestParam(required = false) String status, @RequestParam(required = false) Integer page,
                                               @RequestParam(required = false) Integer size, @RequestParam(required = false) String sort) {
-        return service.list(q, categoryId, active, materialId, supplierId, page, size, sort);
+        return service.list(q, categoryId, active, materialId, supplierId, costMethod, status, page, size, sort);
     }
 
     @GetMapping("/next-code")

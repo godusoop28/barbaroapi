@@ -1,7 +1,7 @@
 # Producto base personalizable (tercera iteración)
 
-Cambios acordados con la clienta en diciembre de 2026. Migración: `V12__product_configurator.sql`.
-Pruebas: `flows/ConfiguratorIntegrationTest` (11 escenarios). Junto con las demás pruebas, el total es de 81.
+Cambios acordados con la clienta en diciembre de 2026. Migración: `V14__product_configurator.sql` (se aplica después de V12 · precisión del porcentaje y V13 · métodos de costo y precio).
+Pruebas: `flows/ConfiguratorIntegrationTest` (11 escenarios) y `pricing/IntegratedMethodsTest` (6, integración con los métodos de costo y precio). Total del backend: 124.
 
 ## 1. Modelo
 
@@ -80,7 +80,7 @@ Cambios en peticiones existentes:
 - **Producto** (`POST` / `PATCH /products`): acepta `labor[]`, `options[]`, `pricingMode`, `basePrice`, `freightAdjustable`, `packagingAdjustable` e `images[]`.
 - **Partida de cotización:** acepta `selections[]`, `freightAmount`, `packagingAmount`, `manualUnitPrice` y `fixedLabor[]` (opcional, para verificación).
 
-## 5. Datos migrados (V12)
+## 5. Datos migrados (V14)
 
 Verificado contra una copia de la base local de desarrollo:
 
@@ -105,3 +105,41 @@ En producción, los conteos reales quedan en `migration_notes` y `material_price
 - **En la API:** calcula la huella SHA-256 del archivo. Si la misma imagen ya está registrada para producto, reutiliza el registro.
 - **Miniaturas:** con Cloudinary se entrega `thumbUrl` (`c_fill,w_480,h_360,q_auto,f_auto`).
 - **Guardado:** la ficha envía `images[]` al guardar y la API sincroniza la galería del producto.
+
+## 7. Integración con los métodos de costo y precio (V12/V13)
+
+Las dos implementaciones conviven; ninguna sustituye a la otra.
+
+**Costo de fabricación**
+- Se suman: mano de obra fija, presupuestos (según el método de costo), materiales que cuentan y opciones elegidas.
+- Los materiales `INCLUDED` (ya incluidos en un presupuesto) o `INFORMATIVE` no se suman.
+- **Con costo manual:** sólo suman los materiales con importe manual. La mano de obra fija y las opciones siempre suman.
+- **Con costo del proveedor como referencia:** la mano de obra y los materiales fijos son informativos; las opciones sí suman.
+
+**Precio de venta, por orden de prioridad**
+1. Precio especial de la partida (autorizado).
+2. Precio de venta manual (`price_method = MANUAL`).
+3. Modalidad del producto:
+   - **Calculado:** estrategia de ganancia.
+   - **Precio fijo:** se comporta como precio manual con el precio fijo como importe.
+   - **Precio base + ajustes:** precio base + estrategia aplicada a la diferencia de costo.
+
+Con precio manual o fijo, los costos pendientes sólo generan advertencia (ganancia no disponible). Con precio calculado o base + ajustes, bloquean.
+
+**Flete y emplaye**
+- **Independientes:** cada uno con su modalidad y ajustable por partida si el producto lo permite.
+- **«Flete y emplaye» combinado (V13):** un solo importe, nunca se divide ni se suma otra vez.
+
+**Sin duplicados al guardar el producto.** Se rechaza registrar el mismo concepto dos veces:
+- Mano de obra de carpintería o tapicería junto con un material fijo de ese tipo que sí suma.
+- Mano de obra junto con un presupuesto activo de un proveedor del mismo servicio.
+- Un material que es a la vez fijo y personalizable.
+- Un proveedor de flete o emplaye registrado como mano de obra.
+
+**Partida de cotización**
+- Conserva por separado:
+  - La personalización de V13: sustitución de materiales, consumos, presupuestos, precio especial (`pricing_overrides`).
+  - La de V14: opciones elegidas, flete y emplaye ajustados, precio manual (componentes históricos).
+- Al pasar a pedido, la configuración se copia sin recalcular.
+
+**Migración V14 sobre productos editados después de V13.** Sólo pasan a mano de obra u opciones los renglones de composición que hoy suman al costo; los demás quedan como materiales fijos y se reportan en `migration_notes`.

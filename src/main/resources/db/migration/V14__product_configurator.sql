@@ -1,5 +1,5 @@
 -- =====================================================================
--- V12 · Producto base personalizable (reunión con la clienta, diciembre de 2026)
+-- V14 · Producto base personalizable (reunión con la clienta, diciembre de 2026)
 --   * Mano de obra fija por producto (carpintería, tapicería, otros) con proveedor opcional.
 --   * Opciones personalizables por producto (tela, madera, otros materiales) con consumo,
 --     tipos permitidos, materiales compatibles, importe por mueble y material predeterminado.
@@ -10,6 +10,7 @@
 --   * Precio confirmado de telas: estándar $500 / premium $1,000 por metro lineal.
 --   * Servicio que presta cada proveedor (para distinguir proveedor ↔ concepto).
 --   * Huella de archivos para evitar cargas duplicadas.
+-- Se aplica después de V12 (precisión del porcentaje) y V13 (métodos de costo y precio), respetando sus columnas.
 -- NO se eliminan tablas, columnas ni documentos. Las cotizaciones y pedidos emitidos no se recalculan.
 -- Todo lo que no puede resolverse con certeza se registra en migration_notes para revisión manual.
 -- =====================================================================
@@ -165,7 +166,7 @@ update suppliers s set service_type = 'FREIGHT'
 where s.service_type is null and lower(s.trade_name) ~ '^f[eé]lix([^a-z]|$)'
   and (select count(*) from suppliers x where lower(x.trade_name) ~ '^f[eé]lix([^a-z]|$)') = 1;
 insert into migration_notes (migration, entity_type, entity_id, note)
-select 'V12', 'SUPPLIER_REVIEW', s.id, 'Proveedor «' || s.trade_name || '»: hay varios registros con el mismo nombre. Confirma cuál presta '
+select 'V14', 'SUPPLIER_REVIEW', s.id, 'Proveedor «' || s.trade_name || '»: hay varios registros con el mismo nombre. Confirma cuál presta '
        || case when lower(s.trade_name) ~ '^miguel' then 'tapicería' else 'flete' end || ' antes de clasificarlo.'
 from suppliers s
 where (lower(s.trade_name) ~ '^miguel([^a-z]|$)' and (select count(*) from suppliers x where lower(x.trade_name) ~ '^miguel([^a-z]|$)') > 1)
@@ -192,7 +193,7 @@ create table material_price_changes (
     batch_id         varchar(40)   not null,
     changed_by       bigint references users (id),
     created_at       timestamptz   not null default now(),
-    constraint ck_price_changes_source check (source in ('MIGRATION_V12', 'BULK_UPDATE')),
+    constraint ck_price_changes_source check (source in ('MIGRATION_V14', 'BULK_UPDATE')),
     constraint ck_price_changes_price check (new_price > 0)
 );
 create index ix_price_changes_material on material_price_changes (material_id);
@@ -203,7 +204,7 @@ insert into material_types (name, code, default_unit, sort_order, active, cost_b
 select 'Cantera', case when exists (select 1 from material_types where code = 'CANT') then 'CANTN' else 'CANT' end, null, 11, true, 'PER_UNIT'
 where not exists (select 1 from material_types where lower(name) = 'cantera');
 insert into migration_notes (migration, entity_type, entity_id, note)
-select 'V12', 'MATERIAL_REVIEW', m.id, 'El material «' || m.name || '» está clasificado como «' || t.name
+select 'V14', 'MATERIAL_REVIEW', m.id, 'El material «' || m.name || '» está clasificado como «' || t.name
        || '». Existe ahora el tipo «Cantera»: confirma si debe reclasificarse cuando Barbaro entregue la lista de variedades.'
 from materials m join material_types t on t.id = m.material_type_id
 where lower(m.name) like '%cantera%' and lower(t.name) <> 'cantera';
@@ -214,60 +215,60 @@ where lower(m.name) like '%cantera%' and lower(t.name) <> 'cantera';
 --    Se excluyen (y reportan) los materiales con clasificación pendiente en el catálogo y los que usan otra unidad
 --    con cantidades ya capturadas en productos. Se conserva todo lo demás (nombre, fotografía, proveedor, id).
 -- ---------------------------------------------------------------------
-create temporary table v12_fabric_types on commit drop as
+create temporary table v14_fabric_types on commit drop as
 select t.id, case when t.code = 'TELS' or lower(t.name) = 'tela estándar' then 500.0000 else 1000.0000 end as price
 from material_types t
 where t.code in ('TELS', 'TELP') or lower(t.name) in ('tela estándar', 'tela premium');
 
 update material_types t set standard_price = f.price, bulk_pricing = true, default_unit = 'ML'
-from v12_fabric_types f where f.id = t.id;
+from v14_fabric_types f where f.id = t.id;
 
-create temporary table v12_fabric_eligible on commit drop as
+create temporary table v14_fabric_eligible on commit drop as
 select m.id, m.material_type_id, m.unit_price as previous_price, m.unit_code as previous_unit, f.price
 from materials m
-join v12_fabric_types f on f.id = m.material_type_id
+join v14_fabric_types f on f.id = m.material_type_id
 where not exists (select 1 from catalog_material_sources s where s.material_id = m.id and s.classification_pending)
   and (m.unit_code = 'ML' or not exists (select 1 from product_materials pm where pm.material_id = m.id and pm.unit_code <> 'ML'));
 
 insert into material_price_changes (material_id, material_type_id, previous_price, new_price, previous_unit, new_unit, source, batch_id)
-select e.id, e.material_type_id, e.previous_price, e.price, e.previous_unit, 'ML', 'MIGRATION_V12', 'V12'
-from v12_fabric_eligible e
+select e.id, e.material_type_id, e.previous_price, e.price, e.previous_unit, 'ML', 'MIGRATION_V14', 'V14'
+from v14_fabric_eligible e
 where e.previous_price is distinct from e.price or e.previous_unit <> 'ML';
 
 update materials m set unit_price = e.price, unit_code = 'ML', updated_at = now()
-from v12_fabric_eligible e where e.id = m.id;
+from v14_fabric_eligible e where e.id = m.id;
 
 update catalog_material_sources s set unit_confirmed = true
-where s.material_id in (select id from v12_fabric_eligible);
+where s.material_id in (select id from v14_fabric_eligible);
 
 insert into migration_notes (migration, entity_type, entity_id, note)
-select 'V12', 'MATERIAL_PRICE', null,
+select 'V14', 'MATERIAL_PRICE', null,
        'Tarifa de telas aplicada: ' || count(*) filter (where e.price = 500) || ' telas estándar a $500.00 y '
        || count(*) filter (where e.price = 1000) || ' telas premium a $1,000.00 por metro lineal ('
-       || (select count(*) from material_price_changes where batch_id = 'V12') || ' registros cambiaron de precio o unidad).'
-from v12_fabric_eligible e;
+       || (select count(*) from material_price_changes where batch_id = 'V14') || ' registros cambiaron de precio o unidad).'
+from v14_fabric_eligible e;
 
 insert into migration_notes (migration, entity_type, entity_id, note)
-select 'V12', 'MATERIAL_REVIEW', m.id, 'La tela «' || m.name || '» (' || t.name || ') tiene la clasificación pendiente de confirmar en el catálogo. '
+select 'V14', 'MATERIAL_REVIEW', m.id, 'La tela «' || m.name || '» (' || t.name || ') tiene la clasificación pendiente de confirmar en el catálogo. '
        || 'No se le aplicó la tarifa general; confírmala y aplica la tarifa desde Materiales.'
 from materials m join material_types t on t.id = m.material_type_id
-where t.id in (select id from v12_fabric_types)
+where t.id in (select id from v14_fabric_types)
   and exists (select 1 from catalog_material_sources s where s.material_id = m.id and s.classification_pending);
 
 insert into migration_notes (migration, entity_type, entity_id, note)
-select 'V12', 'MATERIAL_REVIEW', m.id, 'La tela «' || m.name || '» usa la unidad ' || m.unit_code
+select 'V14', 'MATERIAL_REVIEW', m.id, 'La tela «' || m.name || '» usa la unidad ' || m.unit_code
        || ' y ya tiene cantidades capturadas en productos. No se cambió su precio ni su unidad: revísala manualmente.'
 from materials m
-where m.material_type_id in (select id from v12_fabric_types)
-  and m.id not in (select id from v12_fabric_eligible)
+where m.material_type_id in (select id from v14_fabric_types)
+  and m.id not in (select id from v14_fabric_eligible)
   and not exists (select 1 from catalog_material_sources s where s.material_id = m.id and s.classification_pending);
 
 -- Materiales cuyo nombre sugiere «estándar» o «premium» pero cuyo tipo no es tela estándar/premium: no se reclasifican.
 insert into migration_notes (migration, entity_type, entity_id, note)
-select 'V12', 'MATERIAL_REVIEW', m.id, 'El material «' || m.name || '» menciona estándar/premium en su nombre pero está clasificado como «'
+select 'V14', 'MATERIAL_REVIEW', m.id, 'El material «' || m.name || '» menciona estándar/premium en su nombre pero está clasificado como «'
        || t.name || '». No se reclasificó ni se cambió su precio.'
 from materials m join material_types t on t.id = m.material_type_id
-where (m.name ~* 'est[aá]ndar|standard|premium') and t.id not in (select id from v12_fabric_types);
+where (m.name ~* 'est[aá]ndar|standard|premium') and t.id not in (select id from v14_fabric_types);
 
 -- ---------------------------------------------------------------------
 -- 8. Composición existente → mano de obra fija y opciones personalizables
@@ -275,26 +276,47 @@ where (m.name ~* 'est[aá]ndar|standard|premium') and t.id not in (select id fro
 --    «Opciones personalizables» con el material actual como predeterminado y el mismo consumo/importe.
 --    Pieles, herrería, piedras, cristales y demás se conservan como materiales fijos del producto.
 -- ---------------------------------------------------------------------
-create temporary table v12_rows on commit drop as
-select pm.id, pm.product_id, pm.material_id, pm.quantity, pm.unit_code, pm.scaling, pm.cost_basis, pm.product_cost, pm.sort_order,
+--    Compatibilidad con V13 (métodos de costo): sólo se migran los renglones que HOY suman al costo
+--    (MANUAL siempre; AUTOMATIC con método automático o mixto). Los incluidos en un presupuesto, informativos,
+--    los de productos con costo manual que no suman y los de productos con costo de proveedor como referencia se
+--    conservan como materiales fijos y se reportan, para no duplicar ni cambiar el costo vigente.
+create temporary table v14_rows on commit drop as
+select pm.id, pm.product_id, pm.material_id, pm.quantity, pm.unit_code, pm.scaling,
+       case when pm.cost_mode = 'MANUAL' then 'PER_PRODUCT' else 'PER_UNIT' end as cost_basis, pm.product_cost, pm.sort_order,
        m.name as material_name, m.unit_price, m.supplier_id,
        case when t.code = 'CARP' or lower(t.name) = 'carpintería' then 'CARPENTRY'
             when t.code = 'TAP' or lower(t.name) = 'tapicería' then 'UPHOLSTERY'
-            when t.id in (select id from v12_fabric_types) then 'FABRIC'
+            when t.id in (select id from v14_fabric_types) then 'FABRIC'
             when t.code = 'MAD' or lower(t.name) = 'madera' then 'WOOD' end as target,
        (select r.rule_type from pricing_rules r where r.active and r.material_id = pm.material_id
           and (r.product_id = pm.product_id or r.product_id is null) order by r.product_id nulls last limit 1) as rule_type,
        (select r.value from pricing_rules r where r.active and r.material_id = pm.material_id
           and (r.product_id = pm.product_id or r.product_id is null) order by r.product_id nulls last limit 1) as rule_value
 from product_materials pm
+join products p on p.id = pm.product_id
 join materials m on m.id = pm.material_id
-join material_types t on t.id = m.material_type_id;
+join material_types t on t.id = m.material_type_id
+where (pm.cost_mode = 'MANUAL' or (pm.cost_mode = 'AUTOMATIC' and p.cost_method in ('AUTOMATIC', 'MIXED')))
+  and not (p.custom_dimensions_enabled and p.reference_cost_source = 'SUPPLIER');
 
-delete from v12_rows where target is null;
+delete from v14_rows where target is null;
+
+insert into migration_notes (migration, entity_type, entity_id, note)
+select 'V14', 'PRODUCT', pm.product_id, 'Producto ' || p.base_code || ': «' || m.name || '» se conservó como material fijo ('
+       || case when pm.cost_mode in ('INCLUDED', 'INFORMATIVE') then 'incluido en un presupuesto o informativo'
+               when p.custom_dimensions_enabled and p.reference_cost_source = 'SUPPLIER' then 'el producto usa el costo del proveedor como referencia'
+               else 'no suma con el método de costo del producto' end
+       || '). Revísalo si debe pasar a mano de obra fija u opción personalizable.'
+from product_materials pm
+join products p on p.id = pm.product_id
+join materials m on m.id = pm.material_id
+join material_types t on t.id = m.material_type_id
+where (t.code in ('CARP', 'TAP', 'MAD') or t.id in (select id from v14_fabric_types))
+  and pm.id not in (select id from v14_rows);
 
 -- Importe de mano de obra: precio por mueble, o cantidad × precio (o × precio autorizado por regla).
 -- Si la regla del material es de otro tipo, el importe queda pendiente y se reporta (no se inventa).
-create temporary table v12_labor on commit drop as
+create temporary table v14_labor on commit drop as
 select r.*,
        case when r.cost_basis = 'PER_PRODUCT' then r.product_cost
             when r.rule_type is null or r.rule_type = 'NO_CHANGE' then r.quantity * r.unit_price
@@ -302,7 +324,7 @@ select r.*,
             else null end as amount,
        row_number() over (partition by r.product_id, r.target order by r.sort_order, r.id) as rn,
        count(*) over (partition by r.product_id, r.target) as n
-from v12_rows r where r.target in ('CARPENTRY', 'UPHOLSTERY');
+from v14_rows r where r.target in ('CARPENTRY', 'UPHOLSTERY');
 
 insert into product_labor (product_id, concept, label, amount, supplier_id, notes, sort_order)
 select l.product_id,
@@ -313,40 +335,40 @@ select l.product_id,
        'Migrado desde el material «' || l.material_name || '»'
            || case when l.cost_basis = 'PER_PRODUCT' then ' (precio por mueble)' else ' (' || coalesce(l.quantity::text, '—') || ' × precio)' end,
        case l.target when 'CARPENTRY' then 1 else 2 end * 10 + l.rn::int
-from v12_labor l;
+from v14_labor l;
 
 insert into migration_notes (migration, entity_type, entity_id, note)
-select 'V12', 'PRODUCT', l.product_id, 'Producto ' || p.base_code || ': «' || l.material_name || '» se registró como mano de obra fija'
+select 'V14', 'PRODUCT', l.product_id, 'Producto ' || p.base_code || ': «' || l.material_name || '» se registró como mano de obra fija'
        || case when l.amount is null then ' con importe PENDIENTE (su regla de precio no permite calcularlo con certeza o no tenía precio). Captúralo en la ficha.'
                else ' por $' || round(l.amount, 2) || '.' end
-from v12_labor l join products p on p.id = l.product_id;
+from v14_labor l join products p on p.id = l.product_id;
 
 -- Telas → opción «Tela» por cada renglón (consumo y tela actual como predeterminada)
-create temporary table v12_fabric on commit drop as
+create temporary table v14_fabric on commit drop as
 select r.*, row_number() over (partition by r.product_id order by r.sort_order, r.id) as rn,
        count(*) over (partition by r.product_id) as n
-from v12_rows r where r.target = 'FABRIC';
+from v14_rows r where r.target = 'FABRIC';
 
 insert into product_options (product_id, kind, label, pricing, quantity, unit_code, scaling, default_material_id, required, sort_order)
 select f.product_id, 'FABRIC', case when f.n = 1 then 'Tela' else 'Tela ' || f.rn end, 'CONSUMPTION',
        coalesce(f.quantity, 1), 'ML', f.scaling, f.material_id, true, f.rn::int
-from v12_fabric f;
+from v14_fabric f;
 
 insert into product_option_types (option_id, material_type_id)
 select o.id, ft.id
-from product_options o cross join v12_fabric_types ft
+from product_options o cross join v14_fabric_types ft
 where o.kind = 'FABRIC';
 
 insert into migration_notes (migration, entity_type, entity_id, note)
-select 'V12', 'PRODUCT', f.product_id, 'Producto ' || p.base_code || ': la tela «' || f.material_name || '» (' || coalesce(f.quantity::text, '1')
+select 'V14', 'PRODUCT', f.product_id, 'Producto ' || p.base_code || ': la tela «' || f.material_name || '» (' || coalesce(f.quantity::text, '1')
        || ' m) pasó a la opción personalizable «' || case when f.n = 1 then 'Tela' else 'Tela ' || f.rn end || '» como predeterminada.'
-from v12_fabric f join products p on p.id = f.product_id;
+from v14_fabric f join products p on p.id = f.product_id;
 
 -- Maderas → opción «Madera» (importe por mueble del carpintero o consumo × precio, igual que antes)
-create temporary table v12_wood on commit drop as
+create temporary table v14_wood on commit drop as
 select r.*, row_number() over (partition by r.product_id order by r.sort_order, r.id) as rn,
        count(*) over (partition by r.product_id) as n
-from v12_rows r where r.target = 'WOOD';
+from v14_rows r where r.target = 'WOOD';
 
 insert into product_options (product_id, kind, label, pricing, quantity, unit_code, scaling, default_material_id, required, sort_order)
 select w.product_id, 'WOOD', case when w.n = 1 then 'Madera' else 'Madera ' || w.rn end,
@@ -354,22 +376,22 @@ select w.product_id, 'WOOD', case when w.n = 1 then 'Madera' else 'Madera ' || w
        case when w.cost_basis = 'PER_PRODUCT' then null else w.quantity end,
        case when w.cost_basis = 'PER_PRODUCT' then null else w.unit_code end,
        w.scaling, w.material_id, true, 100 + w.rn::int
-from v12_wood w;
+from v14_wood w;
 
 insert into product_option_materials (option_id, material_id, product_cost, sort_order)
 select o.id, w.material_id, case when w.cost_basis = 'PER_PRODUCT' then w.product_cost end, 1
-from v12_wood w
+from v14_wood w
 join product_options o on o.product_id = w.product_id and o.kind = 'WOOD' and o.default_material_id = w.material_id;
 
 insert into migration_notes (migration, entity_type, entity_id, note)
-select 'V12', 'PRODUCT', w.product_id, 'Producto ' || p.base_code || ': la madera «' || w.material_name
+select 'V14', 'PRODUCT', w.product_id, 'Producto ' || p.base_code || ': la madera «' || w.material_name
        || '» pasó a la opción personalizable de madera como predeterminada' || case when w.cost_basis = 'PER_PRODUCT'
        then ' (importe por mueble ' || coalesce('$' || round(w.product_cost, 2), 'PENDIENTE') || ')' else '' end
        || '. Agrega las maderas compatibles y su importe cuando Barbaro entregue las reglas.'
-from v12_wood w join products p on p.id = w.product_id;
+from v14_wood w join products p on p.id = w.product_id;
 
 -- Los renglones migrados dejan la composición fija (la información queda en las tablas nuevas y en estas notas).
-delete from product_materials where id in (select id from v12_rows);
+delete from product_materials where id in (select id from v14_rows);
 
 -- ---------------------------------------------------------------------
 -- 9. Archivos: huella del contenido para evitar cargas duplicadas

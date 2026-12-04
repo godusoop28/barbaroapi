@@ -20,10 +20,13 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
               and (:materialId is null or exists (
                     select 1 from ProductMaterial pm where pm.productId = p.id and pm.materialId = :materialId))
               and (:supplierId is null or exists (
-                    select 1 from com.barbaro.api.suppliers.SupplierProduct sp where sp.productId = p.id and sp.supplierId = :supplierId))
+                    select 1 from com.barbaro.api.suppliers.SupplierProduct sp where sp.productId = p.id and sp.supplierId = :supplierId)
+                   or exists (select 1 from ProductCostItem ci where ci.productId = p.id and ci.supplierId = :supplierId))
+              and (:costMethod is null or p.costMethod = :costMethod)
             """)
     Page<Product> search(@Param("q") String q, @Param("categoryId") Long categoryId, @Param("active") Boolean active,
-                         @Param("materialId") Long materialId, @Param("supplierId") Long supplierId, Pageable pageable);
+                         @Param("materialId") Long materialId, @Param("supplierId") Long supplierId,
+                         @Param("costMethod") com.barbaro.api.pricing.PricingModel.CostMethod costMethod, Pageable pageable);
 
     @Query("select count(p) from Product p where p.active = true")
     long countActive();

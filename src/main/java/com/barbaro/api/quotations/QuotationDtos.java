@@ -32,7 +32,8 @@ public final class QuotationDtos {
                           BigDecimal unitPrice, String discountType, BigDecimal discountValue, BigDecimal discountAmount,
                           BigDecimal grossAmount, BigDecimal netAmount, BigDecimal separateFreight, BigDecimal separatePackaging,
                           BigDecimal unitCost, BigDecimal totalCost, List<PricingModel.Step> pricingSteps,
-                          List<OptionTextDto> options, List<ComponentDto> components, List<PricingDtos.SelectionRequest> selections,
+                          PricingDtos.LineOverrides overrides, String priceSource, boolean costKnown,
+List<OptionTextDto> options, List<ComponentDto> components, List<PricingDtos.SelectionRequest> selections,
                           BigDecimal freightAmount, BigDecimal packagingAmount, boolean manualPrice, String optionsText) {}
 
     /** Característica elegida de la partida (comercial: aparece en PDF y pedido). */
@@ -48,6 +49,7 @@ public final class QuotationDtos {
 
     /** Mano de obra fija que el cliente cree vigente. Si se envía y no coincide con la del producto, se rechaza. */
     public record FixedLaborCheck(@NotNull PricingModel.LaborConcept concept, @Size(max = 120) String label, BigDecimal amount) {}
+
 
     public record CustomerRef(Long id, String name, String whatsapp, String email) {}
 
@@ -75,6 +77,7 @@ public final class QuotationDtos {
                               @DecimalMin(value = "0", message = "El descuento no puede ser negativo.") BigDecimal discountValue,
                               @Valid PricingDtos.CustomDimensionsRequest customDimensions,
                               @Size(max = 2000) String description,
+                              @Valid PricingDtos.LineOverrides overrides,
                               @Valid @Size(max = 50) List<PricingDtos.SelectionRequest> selections,
                               @DecimalMin(value = "0", message = "El flete no puede ser negativo.") BigDecimal freightAmount,
                               @DecimalMin(value = "0", message = "El emplaye no puede ser negativo.") BigDecimal packagingAmount,
@@ -83,7 +86,18 @@ public final class QuotationDtos {
                               @Valid @Size(max = 20) List<FixedLaborCheck> fixedLabor) {
         public ItemRequest(Long id, Long productId, Integer quantity, String discountType, BigDecimal discountValue,
                            PricingDtos.CustomDimensionsRequest customDimensions, String description) {
-            this(id, productId, quantity, discountType, discountValue, customDimensions, description, null, null, null, null, null);
+            this(id, productId, quantity, discountType, discountValue, customDimensions, description, null, null, null, null, null, null);
+        }
+        public ItemRequest(Long id, Long productId, Integer quantity, String discountType, BigDecimal discountValue,
+                           PricingDtos.CustomDimensionsRequest customDimensions, String description, PricingDtos.LineOverrides overrides) {
+            this(id, productId, quantity, discountType, discountValue, customDimensions, description, overrides, null, null, null, null, null);
+        }
+        public ItemRequest(Long id, Long productId, Integer quantity, String discountType, BigDecimal discountValue,
+                           PricingDtos.CustomDimensionsRequest customDimensions, String description,
+                           List<PricingDtos.SelectionRequest> selections, BigDecimal freightAmount, BigDecimal packagingAmount,
+                           BigDecimal manualUnitPrice, List<FixedLaborCheck> fixedLabor) {
+            this(id, productId, quantity, discountType, discountValue, customDimensions, description, null, selections, freightAmount,
+                    packagingAmount, manualUnitPrice, fixedLabor);
         }
     }
 

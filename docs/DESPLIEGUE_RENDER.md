@@ -55,16 +55,16 @@ pg_restore --no-owner --clean --if-exists -d "$DESTINO_DATABASE_URL" barbaro_AAA
 
 Se recomienda un respaldo semanal (o diario con plan de pago, que incluye respaldos automáticos). Nunca ejecutar `flyway clean` en producción (está deshabilitado).
 
-## Despliegue de la V12 (producto base personalizable)
+## Despliegue de la V14 (producto base personalizable)
 
-1. **Antes del push:** sacar un respaldo de la base de producción (ver «Respaldo y restauración»). La V12 cambia precios de telas.
-2. **Push a `main`:** Render compila y, al arrancar, Flyway aplica la V12 en una sola transacción. Si falla, no queda nada a medias.
+1. **Antes del push:** sacar un respaldo de la base de producción (ver «Respaldo y restauración»). La V14 cambia precios de telas.
+2. **Push a `main`:** Render compila y, al arrancar, Flyway aplica las migraciones pendientes (V12, V13 si aún no estaban, y V14), cada una en su transacción. Si falla, no queda nada a medias.
 3. **Verificar en la aplicación** (*Materiales → Revisión del catálogo*):
    - Conteo de telas en $500 y $1,000.
    - Pendientes y notas de la migración.
 4. **Verificar por SQL** (opcional):
    ```sql
    SELECT source, count(*) FROM material_price_changes GROUP BY source;
-   SELECT entity_type, count(*) FROM migration_notes WHERE migration = 'V12' GROUP BY entity_type;
+   SELECT entity_type, count(*) FROM migration_notes WHERE migration = 'V14' GROUP BY entity_type;
    ```
-5. **Frontend:** desplegarlo en Vercel después de la API. El configurador usa `/pricing/configurator/{id}`, que sólo existe desde la V12.
+5. **Frontend:** desplegarlo en Vercel después de la API. El configurador usa `/pricing/configurator/{id}`, que sólo existe desde la V14.

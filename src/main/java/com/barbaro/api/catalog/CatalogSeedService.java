@@ -220,6 +220,15 @@ public class CatalogSeedService {
                 id = found.get(0);
                 rep.inc("materials", "matched");
                 rep.matched.add("Material existente conservado sin cambios: " + name);
+                // Muestra pendiente de una carga anterior del catálogo: se agrega sin tocar nada más.
+                if (rep.imagesUploaded && text(m, "image") != null
+                        && seededWithoutImage("materials", "catalog_material_sources", "material_id", id,
+                        "(select image_file_id from materials where id = ?) is null")) {
+                    Long fileId = image(dir, text(m, "image"), StoredFile.Purpose.MATERIAL_IMAGE, rep);
+                    jdbc.update("update materials set image_file_id = ? where id = ? and image_file_id is null", fileId, id);
+                    jdbc.update("update stored_files set linked = true where id = ?", fileId);
+                    rep.inc("materials", "image_linked_existing");
+                }
             } else {
                 Long fileId = image(dir, text(m, "image"), StoredFile.Purpose.MATERIAL_IMAGE, rep);
                 // unit_price NULL = precio pendiente de configurar (nunca $0)
@@ -265,16 +274,20 @@ public class CatalogSeedService {
                 rep.inc("products", "created");
                 rep.created.add("Producto " + code);
             }
-            // Fotografía: sólo en productos creados por esta carga (los existentes no se tocan)
+            // Fotografía: en productos creados por esta carga, o en productos de una carga anterior del catálogo
+            // que quedaron sin fotografía (p. ej. cargados antes de configurar Cloudinary). Nunca reemplaza imágenes.
             String imagePath = text(p, "image");
-            if (isNew && imagePath != null) {
+            boolean missingSeedImage = !isNew && rep.imagesUploaded
+                    && seededWithoutImage("products", "catalog_product_sources", "product_id", productId,
+                    "not exists (select 1 from product_images pi where pi.product_id = ?)");
+            if ((isNew || missingSeedImage) && imagePath != null) {
                 Long fileId = imageFiles.containsKey(imagePath) ? imageFiles.get(imagePath) : image(dir, imagePath, StoredFile.Purpose.PRODUCT_IMAGE, rep);
                 if (fileId != null) {
                     imageFiles.put(imagePath, fileId);
                     jdbc.update("insert into product_images (product_id, file_id, sort_order, is_main, caption) values (?, ?, 0, true, ?)",
                             productId, fileId, truncate("Fotografía del catálogo, p. " + p.get("page").asInt(), 200));
                     jdbc.update("update stored_files set linked = true where id = ?", fileId);
-                    rep.inc("product_images", "linked");
+                    rep.inc("product_images", isNew ? "linked" : "linked_existing");
                 } else {
                     rep.inc("product_images", "pending_upload");
                 }
@@ -377,6 +390,18 @@ public class CatalogSeedService {
     }
 
     // ------------------------------------------------------------------------------------------
+
+    /**
+     * true si el registro fue CREADO por una carga anterior de este catálogo (la fuente se insertó en la misma transacción,
+     * por lo que comparte created_at) y además cumple la condición (sin imagen). Los registros que ya existían antes de la
+     * carga sólo recibieron la referencia de catálogo y no se modifican.
+     */
+    private boolean seededWithoutImage(String table, String sourceTable, String idColumn, Long id, String noImageCondition) {
+        Boolean r = jdbc.queryForObject("select exists (select 1 from " + table + " e join " + sourceTable + " s on s." + idColumn + " = e.id "
+                + "where e.id = ? and s.source_document = ? and s.created_at = e.created_at) and " + noImageCondition,
+                Boolean.class, id, SOURCE, id);
+        return Boolean.TRUE.equals(r);
+    }
 
     private Long image(Path dir, String rel, StoredFile.Purpose purpose, Report rep) {
         if (rel == null) return null;
